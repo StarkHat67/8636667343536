@@ -5,12 +5,14 @@ import { useApp } from '../contexts/AppContext';
 export const MobileBottomBar: React.FC = () => {
   const { activeView, setActiveView, cartCount, setIsCartOpen, isAdmin } = useApp();
 
+  const colsClass = isAdmin ? 'grid-cols-4' : 'grid-cols-3';
+
   return (
     <nav
       aria-label="Navegação rápida"
       className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-[var(--bg)]/95 backdrop-blur-md border-t border-[var(--line)] pb-safe"
     >
-      <div className={`grid ${isAdmin ? 'grid-cols-4' : 'grid-cols-3'} h-14 items-center`}>
+      <div className={`grid ${colsClass} h-14 items-center`}>
         <button
           type="button"
           onClick={() => {

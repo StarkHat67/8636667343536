@@ -3,12 +3,34 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-    <title>Brasa &amp; Brito – Hamburgueria Artesanal</title>
-    <meta name="description" content="Hambúrgueres artesanais na brasa, porções e combos. Peça online, acompanhe em tempo real e pague na entrega ou retirada." />
-    <meta property="og:title" content="Brasa &amp; Brito – Hamburgueria Artesanal" />
-    <meta property="og:description" content="Hambúrgueres artesanais na brasa, porções e combos. Peça online, acompanhe em tempo real e pague na entrega ou retirada." />
+    <title>Brasa &amp; Brito – Hamburgueria Artesanal em Paranaguá</title>
+    <meta
+      name="description"
+      content="Hambúrgueres artesanais na brasa, porções e combos em Paranaguá. Peça online pelo WhatsApp ou app e pague na entrega ou retirada."
+    />
+    <meta name="robots" content="index, follow" />
+    <meta name="geo.region" content="BR-PR" />
+    <meta name="geo.placename" content="Paranaguá" />
+
     <meta property="og:type" content="website" />
+    <meta property="og:locale" content="pt_BR" />
+    <meta property="og:site_name" content="Brasa &amp; Brito" />
+    <meta property="og:title" content="Brasa &amp; Brito – Hamburgueria Artesanal em Paranaguá" />
+    <meta
+      property="og:description"
+      content="Hambúrgueres artesanais na brasa, porções e combos em Paranaguá. Peça online pelo WhatsApp ou app e pague na entrega ou retirada."
+    />
+    <meta property="og:image" content="/src/assets/images/hero_brasa_burger.webp" />
+    <meta property="og:image:alt" content="Hambúrguer artesanal na brasa com cheddar derretido" />
+
     <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="Brasa &amp; Brito – Hamburgueria Artesanal em Paranaguá" />
+    <meta
+      name="twitter:description"
+      content="Hambúrgueres artesanais na brasa, porções e combos em Paranaguá. Peça online pelo WhatsApp ou app e pague na entrega ou retirada."
+    />
+    <meta name="twitter:image" content="/src/assets/images/hero_brasa_burger.webp" />
+
     <meta name="theme-color" content="#14110f" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
@@ -18,7 +40,51 @@
     <link rel="icon" type="image/svg+xml" href="/icon.svg" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,600;0,9..144,700;1,9..144,600&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,600;0,9..144,700;1,9..144,600&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap"
+      rel="stylesheet"
+    />
+
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": "Restaurant",
+        "name": "Brasa & Brito",
+        "description": "Hamburgueria artesanal em Paranaguá com blends moídos na casa, pão de batata assado diariamente, porções e combos.",
+        "image": "/src/assets/images/hero_brasa_burger.webp",
+        "servesCuisine": ["Hambúrgueres artesanais", "Lanches", "Porções"],
+        "priceRange": "$$",
+        "telephone": "+55-41-99999-9999",
+        "acceptsReservations": false,
+        "hasMenu": "#cardapio",
+        "areaServed": {
+          "@type": "City",
+          "name": "Paranaguá"
+        },
+        "address": {
+          "@type": "PostalAddress",
+          "streetAddress": "Rua das Palmeiras, 123 – Centro",
+          "addressLocality": "Paranaguá",
+          "addressRegion": "PR",
+          "postalCode": "83203-000",
+          "addressCountry": "BR"
+        },
+        "openingHoursSpecification": [
+          {
+            "@type": "OpeningHoursSpecification",
+            "dayOfWeek": ["Monday", "Tuesday", "Wednesday", "Thursday"],
+            "opens": "18:00",
+            "closes": "23:00"
+          },
+          {
+            "@type": "OpeningHoursSpecification",
+            "dayOfWeek": ["Friday", "Saturday", "Sunday"],
+            "opens": "18:00",
+            "closes": "01:00"
+          }
+        ]
+      }
+    </script>
   </head>
   <body>
     <div id="root"></div>

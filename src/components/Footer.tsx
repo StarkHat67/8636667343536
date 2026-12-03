@@ -1,10 +1,10 @@
 import React from 'react';
+import { STORE_INFO } from '../config/restaurant';
 import { useApp } from '../contexts/AppContext';
-import { STORE_INFO } from '../data/seedMenu';
 import { PWAInstallButton } from './PWAInstallButton';
 
 export const Footer: React.FC = () => {
-  const { setActiveView, theme, toggleTheme, isAdmin, user, signIn } = useApp();
+  const { setActiveView, theme, toggleTheme, isAdmin, setIsAdminModalOpen } = useApp();
   const accentIdx = STORE_INFO.name.indexOf(STORE_INFO.nameAccent);
 
   return (
@@ -84,7 +84,7 @@ export const Footer: React.FC = () => {
           >
             Meus pedidos
           </button>
-          {isAdmin && (
+          {isAdmin ? (
             <button
               type="button"
               onClick={() => {
@@ -95,14 +95,13 @@ export const Footer: React.FC = () => {
             >
               Painel administrativo
             </button>
-          )}
-          {!user && (
+          ) : (
             <button
               type="button"
-              onClick={signIn}
-              className="text-left hover:text-[var(--ink)]"
+              onClick={() => setIsAdminModalOpen(true)}
+              className="text-left text-[var(--mut)] hover:text-[var(--ink)]"
             >
-              Entrar com Google
+              Área do proprietário
             </button>
           )}
         </div>

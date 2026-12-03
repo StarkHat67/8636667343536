@@ -1,63 +1,39 @@
-# Brasa & Brito — Plataforma Full-Stack para Lanchonetes
+# Brasa & Brito — Cardápio Digital, Pedidos e Painel Administrativo
 
-Aplicação web progressiva (PWA) responsiva e minimalista para gestão completa de lanchonetes e hamburguerias artesanais, inspirada no layout editorial **Brasa & Brito**, otimizada para **Android, iOS e Desktop** e pronta para rodar 100% no plano gratuito.
+Aplicação web progressiva (PWA) para lanchonete, **100% independente do Firebase** e pronta para publicar gratuitamente no **Cloudflare Pages + Cloudflare D1**.
 
----
-
-## Arquitetura & Stack Tecnológica
-
-### Frontend & Experiência Mobile (Android / iOS)
-- **React 19 + TypeScript + Vite**: SPA modular, tipagem estrita e bundle otimizado.
-- **Tailwind CSS v4 (`@tailwindcss/vite`)**: Estilização utilitária com suporte nativo a **Modo Escuro / Claro** (`@custom-variant dark`) preservando a paleta editorial carvão & creme (`#14110f` / `#f6efe1`) com destaque em brasa (`#d2541c`).
-- **PWA (`vite-plugin-pwa`)**: Manifesto Web App, Service Worker com cache offline, ícones `192x192`, `512x512` e `apple-touch-icon.png` (180x180) para instalação nativa na tela inicial do Android e iOS Safari.
-- **Notificações Push & Tempo Real**: Sincronização via Firestore `onSnapshot` aliada à `Notification API` e Service Worker para alertar clientes sobre mudanças de status do pedido e alertar a cozinha sobre novos pedidos.
-
-### Backend & Checkout na Entrega / Retirada
-- **Node.js + Express (`server.ts`)**: Servidor unificado (porta `3000`) servindo middleware Vite em desenvolvimento, build estático em produção e endpoint de verificação `/api/health`.
-- **Pagamento na Entrega ou Retirada (Sem taxas de gateway)**:
-  - **Cartão na maquininha (`card_delivery`)**: Débito ou crédito diretamente no recebimento ou balcão.
-  - **Dinheiro (`cash`)**: Opção de informar valor para troco diretamente no checkout.
-  - **Cópia opcional via WhatsApp**: Envio rápido do resumo completo do pedido pelo WhatsApp ao finalizar.
-
-### Banco de Dados, Segurança & Autenticação
-- **Firebase Authentication**: Login social seguro via Google (`signInWithPopup`) com verificação de e-mail e controle de acesso baseado em papéis (`customer` vs `admin`).
-- **Cloud Firestore**:
-  - `/products`: Cardápio digital e controle de estoque em tempo real.
-  - `/orders`: Pedidos com transição de status (`received` → `preparing` → `ready` / `delivering` → `delivered`) e trava de estado terminal.
-  - `/inventoryLogs`: Log imutável de entradas e baixas automáticas de estoque.
-  - `/reviews`: Avaliações pós-venda verificadas (1 a 5 estrelas) vinculadas a pedidos entregues e sistema de **Pontos Brasa** de fidelidade.
-  - `/users` e `/users/{uid}/private`: Isolamento estrito de dados pessoais (PII).
-  - `/storeConfig`: Configurações dinâmicas da loja (status aberto/fechado, taxa de entrega, entrega grátis, tempo estimado).
-- **Firestore Security Rules (`firestore.rules`)**: Validação rigorosa de esquema, limites de tamanho, integridade de identidade e auditoria automática via `@firebase/eslint-plugin-security-rules`.
+Qualquer alteração feita no **Painel Administrativo** (preços, itens pausados, taxa de entrega, status da loja e andamento dos pedidos) é gravada no **Cloudflare D1** via Pages Functions (`functions/api/[[path]].ts`) e atualizada para todos os clientes.
 
 ---
 
-## Estrutura de Pastas
+## Principais Recursos
 
-```text
-├── public/
-│   ├── icon.svg                  # Ícone vetorial da marca
-│   ├── apple-touch-icon.png      # Ícone iOS Safari (180x180)
-│   ├── pwa-192x192.png           # Ícone PWA Android (192x192)
-│   ├── pwa-512x512.png           # Ícone PWA Splash (512x512)
-│   └── pwa-maskable-512x512.png  # Ícone adaptativo Android
-├── src/
-│   ├── assets/images/            # Fotografias gastronômicas geradas
-│   ├── components/               # Componentes modulares (Header, Menu, Cart, Admin, etc.)
-│   ├── contexts/                 # AppContext (Auth, Tema, Loja, Carrinho, Pedidos)
-│   ├── data/                     # Seed inicial do cardápio Brasa & Brito
-│   ├── services/                 # Firebase SDK e Push Notifications
-│   ├── types/                    # Interfaces TypeScript do domínio
-│   ├── App.tsx                   # Roteamento principal (Loja, Pedidos, Painel Admin)
-│   └── index.css                 # Variáveis de tema e Tailwind v4
-├── server.ts                     # Servidor Express + Vite
-├── firebase-blueprint.json         # Esquema formal das coleções Firestore
-├── firestore.rules               # Regras de segurança em produção
-├── firestore.rules.test.ts       # Especificação TDD de segurança ("Dirty Dozen")
-├── eslint.config.js              # Linter das regras do Firestore
-├── vite.config.ts                # Configuração Vite + VitePWA
-└── package.json                  # Scripts e dependências
-```
+- **Zero Firebase**: sem SDK do Firebase, sem login Google obrigatório para clientes e sem risco de cobranças externas surpresas.
+- **Sincronização real com Cloudflare D1**: cardápio, preços, taxas, pedidos e avaliações ficam salvos no banco SQL gratuito da Cloudflare (e as tabelas são criadas automaticamente na primeira requisição).
+- **Pedidos com ou sem WhatsApp**: o cliente finaliza em poucos cliques, o total é calculado/validado no servidor e ele pode acompanhar o status em tempo real ou enviar o resumo no WhatsApp.
+- **Painel Administrativo protegido por senha**: acesse pelo link **Área do proprietário** no rodapé. Na primeira abertura você cria a senha no próprio painel (salva com hash criptográfico `PBKDF2` no D1) ou define a variável `ADMIN_PASSWORD` no painel da Cloudflare.
+- **Personalização centralizada (`src/config/restaurant.ts`)**: altere marca, textos, cores do tema claro/escuro, categorias, cardápio inicial, imagens `.webp`, WhatsApp e SEO local em um único arquivo.
+
+---
+
+## Como publicar no Cloudflare Pages + D1 (grátis)
+
+1. **Crie o banco D1 no painel da Cloudflare**:
+   - Acesse **Workers & Pages → Banco de dados SQL D1 → Criar**.
+   - Dê o nome que preferir (ex.: `brasa-brito-db`).
+   - *(Opcional)* Você pode importar o arquivo `schema.sql` manualmente ou deixar que a API crie as tabelas e popule o cardápio inicial automaticamente na primeira visita.
+2. **Publique o site no Cloudflare Pages**:
+   - Conecte o repositório no **Cloudflare Pages**.
+   - **Build command**: `npm run build`
+   - **Build output directory**: `dist`
+3. **Vincule o banco D1 (`DB`)**:
+   - No projeto do Cloudflare Pages, abra **Configurações → Ligações (Bindings) → Adicionar → Banco de dados D1**.
+   - **Nome da variável (Variable name)**: `DB` *(obrigatório exatamente `DB`)*.
+   - Selecione o banco criado no passo 1 e faça um novo deploy.
+4. **Senha do Painel Administrativo (opcional)**:
+   - Em **Configurações → Variáveis e Segredos**, adicione o segredo `ADMIN_PASSWORD` se quiser fixar a senha pelo servidor, **ou** deixe sem e crie a senha direto na tela **Área do proprietário** no primeiro acesso.
+
+> Para atender várias lanchonetes, basta criar um projeto Pages + um banco D1 separado para cada cliente dentro do plano gratuito da Cloudflare.
 
 ---
 
@@ -65,22 +41,6 @@ Aplicação web progressiva (PWA) responsiva e minimalista para gestão completa
 
 | Script | Descrição |
 | :--- | :--- |
-| `npm run dev` | Inicia o servidor Express + Vite em `http://localhost:3000` |
-| `npm run build` | Gera o bundle de produção em `dist/` com Service Worker PWA |
-| `npm run start` | Executa a aplicação em modo de produção via `tsx server.ts` |
+| `npm run dev` | Inicia o servidor local (`server.ts`) com API + frontend na porta `3000` |
+| `npm run build` | Gera o bundle de produção em `dist/` para o Cloudflare Pages |
 | `npm run lint` | Verifica a tipagem TypeScript (`tsc --noEmit`) |
-| `npm run lint:rules` | Audita `firestore.rules` com `@firebase/eslint-plugin-security-rules` |
-
----
-
-## Configuração Inicial
-
-1. Instale as dependências:
-   ```bash
-   npm install
-   ```
-2. Configure as variáveis de ambiente seguindo `.env.example` e o arquivo `firebase-applet-config.json`.
-3. Inicie o ambiente de desenvolvimento:
-   ```bash
-   npm run dev
-   ```

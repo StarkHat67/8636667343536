@@ -1,30 +1,9 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
-import { onAuthStateChanged, User } from 'firebase/auth';
 import {
-  collection,
-  deleteDoc,
-  doc,
-  getDoc,
-  onSnapshot,
-  orderBy,
-  query,
-  serverTimestamp,
-  setDoc,
-  updateDoc,
-  where,
-  writeBatch,
-} from 'firebase/firestore';
-import { SEED_PRODUCTS } from '../data/seedMenu';
-import {
-  auth,
-  BOOTSTRAPPED_ADMIN_EMAIL,
-  db,
-  handleFirestoreError,
-  loginWithGoogle,
-  logoutUser,
-  OperationType,
-  testFirestoreConnection,
-} from '../services/firebase';
+  DEFAULT_STORE_CONFIG,
+  RESTAURANT_THEME,
+  SEED_PRODUCTS,
+} from '../config/restaurant';
 import {
   dispatchPushNotification,
   getPushPermissionState,
@@ -33,19 +12,18 @@ import {
 } from '../services/notifications';
 import {
   CartItem,
-  InventoryLog,
   Order,
   OrderStatus,
   PaymentMethod,
   Product,
   Review,
   StoreConfig,
-  UserPrivateInfo,
-  UserProfile,
 } from '../types';
-import { ORDER_STATUS_META, toMillis } from '../utils/format';
+import { ORDER_STATUS_META } from '../utils/format';
 
 export type ActiveView = 'store' | 'orders' | 'admin';
+export type AdminAuthSource = 'loading' | 'env' | 'claimed' | 'unclaimed';
+export type StorageMode = 'd1' | 'memory' | 'unconfigured';
 
 export interface ToastItem {
   id: string;
@@ -54,7 +32,7 @@ export interface ToastItem {
   tone?: 'neutral' | 'ok' | 'warn' | 'err';
 }
 
-interface PlaceOrderInput {
+export interface PlaceOrderInput {
   customerName: string;
   phone?: string;
   mode: 'entrega' | 'retirada';
@@ -65,24 +43,53 @@ interface PlaceOrderInput {
   paymentRef: string;
 }
 
-interface AppContextValue {
+const STORAGE_KEYS = {
+  theme: 'bb_theme',
+  myOrderIds: 'bb_my_order_ids_v1',
+};
+
+function loadOrderIds(): string[] {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEYS.myOrderIds);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveOrderId(orderId: string): string[] {
+  const existing = loadOrderIds().filter((id) => id !== orderId);
+  const next = [orderId, ...existing].slice(0, 30);
+  try {
+    localStorage.setItem(STORAGE_KEYS.myOrderIds, JSON.stringify(next));
+  } catch {
+    // Ignore storage quota errors
+  }
+  return next;
+}
+
+export interface AppContextValue {
   theme: 'dark' | 'light';
   toggleTheme: () => void;
   activeView: ActiveView;
   setActiveView: (v: ActiveView) => void;
-  user: User | null;
-  authReady: boolean;
-  userProfile: UserProfile | null;
-  userPrivate: UserPrivateInfo | null;
+  storageMode: StorageMode;
   isAdmin: boolean;
-  signIn: () => Promise<void>;
-  signOut: () => Promise<void>;
+  adminAuthSource: AdminAuthSource;
+  isAdminModalOpen: boolean;
+  setIsAdminModalOpen: (open: boolean) => void;
+  refreshAdminStatus: () => Promise<void>;
+  setupAdminPassword: (password: string) => Promise<void>;
+  loginAdminWithPassword: (password: string) => Promise<void>;
+  changeAdminPassword: (currentPassword: string, newPassword: string) => Promise<void>;
+  lockAdmin: () => void;
   products: Product[];
   productsLoading: boolean;
   storeConfig: StoreConfig;
   orders: Order[];
   reviews: Review[];
-  inventoryLogs: InventoryLog[];
   cart: Record<string, number>;
   cartItems: CartItem[];
   cartCount: number;
@@ -104,8 +111,8 @@ interface AppContextValue {
   updateOrderPaymentStatus: (orderId: string, paymentStatus: 'pending' | 'paid') => Promise<void>;
   saveProduct: (product: Omit<Product, 'updatedAt'>, isNew: boolean) => Promise<void>;
   deleteProduct: (productId: string) => Promise<void>;
-  adjustStock: (product: Product, delta: number, reason: 'restock' | 'adjustment') => Promise<void>;
   updateStoreConfig: (cfg: Omit<StoreConfig, 'updatedAt'>) => Promise<void>;
+  resetDefaultCatalog: () => Promise<void>;
   toasts: ToastItem[];
   pushToast: (title: string, message: string, tone?: ToastItem['tone']) => void;
   dismissToast: (id: string) => void;
@@ -113,36 +120,64 @@ interface AppContextValue {
   enablePushNotifications: () => Promise<void>;
 }
 
-const DEFAULT_STORE_CONFIG: StoreConfig = {
-  isOpen: true,
-  deliveryFee: 6,
-  freeDeliveryThreshold: 80,
-  estimatedTime: '35 a 50 min',
-};
-
 const AppContext = createContext<AppContextValue | null>(null);
+
+function applyThemePalette(theme: 'dark' | 'light') {
+  const root = document.documentElement;
+  const palette = theme === 'dark' ? RESTAURANT_THEME.dark : RESTAURANT_THEME.light;
+
+  if (theme === 'dark') {
+    root.classList.add('dark');
+    root.dataset.theme = 'dark';
+  } else {
+    root.classList.remove('dark');
+    root.dataset.theme = 'light';
+  }
+
+  root.style.setProperty('--bg', palette.bg);
+  root.style.setProperty('--bg2', palette.bg2);
+  root.style.setProperty('--ink', palette.ink);
+  root.style.setProperty('--mut', palette.mut);
+  root.style.setProperty('--line', palette.line);
+  root.style.setProperty('--acc', palette.acc);
+  root.style.setProperty('--accink', palette.accink);
+  root.style.setProperty('--ok', palette.ok);
+  root.style.setProperty('--warn', palette.warn);
+  root.style.setProperty('--err', palette.err);
+
+  localStorage.setItem(STORAGE_KEYS.theme, theme);
+  const metaTheme = document.querySelector('meta[name="theme-color"]');
+  if (metaTheme) {
+    metaTheme.setAttribute('content', palette.bg);
+  }
+}
+
+export function useApp() {
+  const ctx = useContext(AppContext);
+  if (!ctx) throw new Error('useApp deve ser usado dentro de AppProvider.');
+  return ctx;
+}
 
 export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [theme, setTheme] = useState<'dark' | 'light'>(() => {
-    const saved = typeof window !== 'undefined' ? localStorage.getItem('bb_theme') : null;
+    const saved = typeof window !== 'undefined' ? localStorage.getItem(STORAGE_KEYS.theme) : null;
     if (saved === 'light' || saved === 'dark') return saved;
-    return 'dark';
+    return RESTAURANT_THEME.defaultMode;
   });
 
   const [activeView, setActiveView] = useState<ActiveView>('store');
-  const [user, setUser] = useState<User | null>(null);
-  const [authReady, setAuthReady] = useState(false);
-  const [userProfile, setUserProfile] = useState<UserProfile | null>(null);
-  const [userPrivate, setUserPrivate] = useState<UserPrivateInfo | null>(null);
-  const [adminDocExists, setAdminDocExists] = useState(false);
+  const [storageMode, setStorageMode] = useState<StorageMode>('memory');
+
+  // Admin Bearer session token held ONLY in React memory
+  const [adminToken, setAdminToken] = useState<string | null>(null);
+  const [adminAuthSource, setAdminAuthSource] = useState<AdminAuthSource>('loading');
+  const [isAdminModalOpen, setIsAdminModalOpen] = useState(false);
 
   const [products, setProducts] = useState<Product[]>(SEED_PRODUCTS);
-  const [productsLoadedFromDb, setProductsLoadedFromDb] = useState(false);
   const [productsLoading, setProductsLoading] = useState(true);
   const [storeConfig, setStoreConfig] = useState<StoreConfig>(DEFAULT_STORE_CONFIG);
   const [orders, setOrders] = useState<Order[]>([]);
   const [reviews, setReviews] = useState<Review[]>([]);
-  const [inventoryLogs, setInventoryLogs] = useState<InventoryLog[]>([]);
 
   const [cart, setCart] = useState<Record<string, number>>({});
   const [deliveryMode, setDeliveryMode] = useState<'entrega' | 'retirada'>('entrega');
@@ -150,22 +185,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [pushPermission, setPushPermission] = useState<NotificationPermissionState>(() => getPushPermissionState());
 
-  const prevOrderStatusRef = useRef<Map<string, OrderStatus>>(new Map());
-  const initialOrdersLoadedRef = useRef(false);
-  const seededOnceRef = useRef(false);
+  const prevStatusRef = useRef<Map<string, OrderStatus>>(new Map());
+  const ordersBootstrappedRef = useRef(false);
 
-  const isAdmin = useMemo(() => {
-    if (!user) return false;
-    const isBootstrapped =
-      user.emailVerified && user.email?.toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase();
-    return isBootstrapped || adminDocExists;
-  }, [user, adminDocExists]);
+  const isAdmin = Boolean(adminToken);
 
   useEffect(() => {
-    if (authReady && !isAdmin && activeView === 'admin') {
+    if (!isAdmin && activeView === 'admin') {
       setActiveView('store');
     }
-  }, [authReady, isAdmin, activeView]);
+  }, [isAdmin, activeView]);
 
   const pushToast = useCallback((title: string, message: string, tone: ToastItem['tone'] = 'neutral') => {
     const id = `toast_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
@@ -179,224 +208,84 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setToasts((prev) => prev.filter((t) => t.id !== id));
   }, []);
 
-  // Theme sync
   useEffect(() => {
-    const root = document.documentElement;
-    if (theme === 'dark') {
-      root.classList.add('dark');
-      root.dataset.theme = 'dark';
-    } else {
-      root.classList.remove('dark');
-      root.dataset.theme = 'light';
-    }
-    localStorage.setItem('bb_theme', theme);
-    const metaTheme = document.querySelector('meta[name="theme-color"]');
-    if (metaTheme) {
-      metaTheme.setAttribute('content', theme === 'dark' ? '#14110f' : '#f6efe1');
-    }
+    applyThemePalette(theme);
   }, [theme]);
 
   const toggleTheme = useCallback(() => {
     setTheme((t) => (t === 'dark' ? 'light' : 'dark'));
   }, []);
 
-  // Startup Firestore connectivity check
-  useEffect(() => {
-    testFirestoreConnection();
-  }, []);
-
-  // Auth listener & user profile bootstrap
-  useEffect(() => {
-    const unsub = onAuthStateChanged(auth, async (firebaseUser) => {
-      setUser(firebaseUser);
-      setAuthReady(true);
-
-      if (!firebaseUser) {
-        setUserProfile(null);
-        setUserPrivate(null);
-        setAdminDocExists(false);
-        setOrders([]);
-        setInventoryLogs([]);
-        prevOrderStatusRef.current.clear();
-        initialOrdersLoadedRef.current = false;
-        return;
+  const fetchStoreData = useCallback(async () => {
+    try {
+      const resp = await fetch('/api/store', { cache: 'no-store' });
+      if (!resp.ok) return;
+      const data = (await resp.json()) as {
+        storage?: StorageMode;
+        products?: Product[];
+        storeConfig?: StoreConfig;
+        reviews?: Review[];
+      };
+      if (data.storage) setStorageMode(data.storage);
+      if (Array.isArray(data.products) && data.products.length > 0) {
+        setProducts(data.products);
       }
-
-      try {
-        const adminRef = doc(db, 'admins', firebaseUser.uid);
-        const adminSnap = await getDoc(adminRef);
-        setAdminDocExists(adminSnap.exists());
-
-        const userRef = doc(db, 'users', firebaseUser.uid);
-        const userSnap = await getDoc(userRef);
-        const isBootstrapped =
-          firebaseUser.emailVerified &&
-          firebaseUser.email?.toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase();
-
-        if (!userSnap.exists()) {
-          const newProfile: UserProfile = {
-            uid: firebaseUser.uid,
-            displayName: (firebaseUser.displayName || 'Cliente Brasa').slice(0, 100),
-            ...(firebaseUser.photoURL ? { photoURL: firebaseUser.photoURL.slice(0, 500) } : {}),
-            loyaltyPoints: 0,
-            ordersCount: 0,
-            role: isBootstrapped ? 'admin' : 'customer',
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          };
-          await setDoc(userRef, newProfile);
-          setUserProfile({ ...newProfile, createdAt: new Date(), updatedAt: new Date() });
-
-          const privRef = doc(db, 'users', firebaseUser.uid, 'private', 'info');
-          const privData: UserPrivateInfo = {
-            email: (firebaseUser.email || '').slice(0, 120),
-            updatedAt: serverTimestamp(),
-          };
-          await setDoc(privRef, privData);
-          setUserPrivate({ ...privData, updatedAt: new Date() });
-        }
-      } catch (err) {
-        console.error('Erro ao inicializar perfil:', err);
+      if (data.storeConfig) {
+        setStoreConfig(data.storeConfig);
       }
-    });
-    return () => unsub();
+      if (Array.isArray(data.reviews)) {
+        setReviews(data.reviews);
+      }
+    } catch {
+      // Keep fallback seed data if offline
+    } finally {
+      setProductsLoading(false);
+    }
   }, []);
 
-  // Live user profile & private info listener
-  useEffect(() => {
-    if (!authReady || !user) return;
-    const userRef = doc(db, 'users', user.uid);
-    const privRef = doc(db, 'users', user.uid, 'private', 'info');
-
-    const unsubProfile = onSnapshot(
-      userRef,
-      (snap) => {
-        if (snap.exists()) {
-          setUserProfile(snap.data() as UserProfile);
-        }
-      },
-      (err) => console.error('Erro ao acompanhar perfil:', err),
-    );
-
-    const unsubPrivate = onSnapshot(
-      privRef,
-      (snap) => {
-        if (snap.exists()) {
-          setUserPrivate(snap.data() as UserPrivateInfo);
-        }
-      },
-      (err) => console.error('Erro ao acompanhar dados privados:', err),
-    );
-
-    return () => {
-      unsubProfile();
-      unsubPrivate();
-    };
-  }, [authReady, user]);
-
-  // Public products listener
-  useEffect(() => {
-    const q = query(collection(db, 'products'));
-    const unsub = onSnapshot(
-      q,
-      (snap) => {
-        if (!snap.empty) {
-          const items = snap.docs
-            .map((d) => d.data() as Product)
-            .sort((a, b) => a.id.localeCompare(b.id));
-          setProducts(items);
-          setProductsLoadedFromDb(true);
-        } else {
-          setProducts(SEED_PRODUCTS);
-          setProductsLoadedFromDb(false);
-        }
-        setProductsLoading(false);
-      },
-      (err) => {
-        setProductsLoading(false);
-        console.error('Erro ao carregar cardápio:', err);
-      },
-    );
-    return () => unsub();
-  }, []);
-
-  // Auto-seed products & storeConfig once when admin connects to empty DB
-  useEffect(() => {
-    if (!authReady || !isAdmin || productsLoadedFromDb || productsLoading || seededOnceRef.current) return;
-    seededOnceRef.current = true;
-    const seedAll = async () => {
+  const fetchOrders = useCallback(
+    async (tokenOverride?: string | null) => {
+      const token = tokenOverride !== undefined ? tokenOverride : adminToken;
       try {
-        const batch = writeBatch(db);
-        for (const p of SEED_PRODUCTS) {
-          batch.set(doc(db, 'products', p.id), {
-            ...p,
-            updatedAt: serverTimestamp(),
+        let nextList: Order[] = [];
+        if (token) {
+          const resp = await fetch('/api/admin/orders', {
+            headers: { Authorization: `Bearer ${token}` },
+            cache: 'no-store',
           });
+          if (resp.status === 401) {
+            setAdminToken(null);
+            return;
+          }
+          if (resp.ok) {
+            const data = (await resp.json()) as { orders?: Order[] };
+            nextList = Array.isArray(data.orders) ? data.orders : [];
+          }
+        } else {
+          const ids = loadOrderIds();
+          if (ids.length === 0) {
+            setOrders([]);
+            ordersBootstrappedRef.current = true;
+            return;
+          }
+          const resp = await fetch(`/api/orders?ids=${encodeURIComponent(ids.join(','))}`, {
+            cache: 'no-store',
+          });
+          if (resp.ok) {
+            const data = (await resp.json()) as { orders?: Order[] };
+            nextList = Array.isArray(data.orders) ? data.orders : [];
+          }
         }
-        batch.set(doc(db, 'storeConfig', 'main'), {
-          ...DEFAULT_STORE_CONFIG,
-          updatedAt: serverTimestamp(),
-        });
-        await batch.commit();
-      } catch (err) {
-        console.error('Erro ao semear cardápio inicial:', err);
-      }
-    };
-    seedAll();
-  }, [authReady, isAdmin, productsLoadedFromDb, productsLoading]);
 
-  // Store Config listener
-  useEffect(() => {
-    const unsub = onSnapshot(
-      doc(db, 'storeConfig', 'main'),
-      (snap) => {
-        if (snap.exists()) {
-          setStoreConfig(snap.data() as StoreConfig);
-        }
-      },
-      (err) => console.error('Erro ao carregar configurações da loja:', err),
-    );
-    return () => unsub();
-  }, []);
-
-  // Public Reviews listener
-  useEffect(() => {
-    const q = query(collection(db, 'reviews'), orderBy('createdAt', 'desc'));
-    const unsub = onSnapshot(
-      q,
-      (snap) => {
-        setReviews(snap.docs.map((d) => d.data() as Review));
-      },
-      (err) => console.error('Erro ao carregar avaliações:', err),
-    );
-    return () => unsub();
-  }, []);
-
-  // Orders listener (Customer sees own orders; Admin sees all orders) + Real-time Push Notifications
-  useEffect(() => {
-    if (!authReady || !user) return;
-    const ordersRef = collection(db, 'orders');
-    // Avoid composite index requirement for non-admin users by filtering by userId and sorting client-side
-    const q = isAdmin
-      ? query(ordersRef, orderBy('createdAt', 'desc'))
-      : query(ordersRef, where('userId', '==', user.uid));
-
-    const unsub = onSnapshot(
-      q,
-      (snap) => {
-        const list = snap.docs
-          .map((d) => d.data() as Order)
-          .sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
-
-        if (initialOrdersLoadedRef.current) {
-          for (const order of list) {
-            const prevStatus = prevOrderStatusRef.current.get(order.id);
-            if (!prevStatus && isAdmin) {
+        if (ordersBootstrappedRef.current) {
+          for (const order of nextList) {
+            const prev = prevStatusRef.current.get(order.id);
+            if (!prev && token) {
               const title = `Novo pedido ${order.orderNumber}`;
               const msg = `${order.customerName} · R$ ${order.total.toFixed(2).replace('.', ',')}`;
               pushToast(title, msg, 'warn');
               dispatchPushNotification(title, msg, order.id);
-            } else if (prevStatus && prevStatus !== order.status && order.userId === user.uid) {
+            } else if (prev && prev !== order.status && !token) {
               const meta = ORDER_STATUS_META[order.status];
               const title = `Pedido ${order.orderNumber}: ${meta.label}`;
               pushToast(title, meta.customerHint, meta.tone === 'err' ? 'err' : 'ok');
@@ -406,77 +295,154 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }
 
         const nextMap = new Map<string, OrderStatus>();
-        for (const o of list) nextMap.set(o.id, o.status);
-        prevOrderStatusRef.current = nextMap;
-        initialOrdersLoadedRef.current = true;
-        setOrders(list);
-      },
-      (err) => {
-        console.error('Erro ao carregar pedidos:', err);
-        pushToast('Conexão com pedidos', 'Não foi possível atualizar a lista de pedidos agora.', 'warn');
-      },
-    );
-
-    return () => unsub();
-  }, [authReady, user, isAdmin, pushToast]);
-
-  // Inventory logs listener (Admin only)
-  useEffect(() => {
-    if (!authReady || !isAdmin) {
-      setInventoryLogs([]);
-      return;
-    }
-    const q = query(collection(db, 'inventoryLogs'), orderBy('createdAt', 'desc'));
-    const unsub = onSnapshot(
-      q,
-      (snap) => {
-        setInventoryLogs(snap.docs.slice(0, 50).map((d) => d.data() as InventoryLog));
-      },
-      (err) => console.error('Erro ao carregar movimentações de estoque:', err),
-    );
-    return () => unsub();
-  }, [authReady, isAdmin]);
-
-  const signIn = useCallback(async () => {
-    try {
-      const cred = await loginWithGoogle();
-      const signedUser = cred.user;
-      const isOwnerAccount =
-        signedUser.emailVerified &&
-        signedUser.email?.toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase();
-      pushToast(
-        'Sessão iniciada',
-        isOwnerAccount
-          ? 'Conta do proprietário conectada. Painel administrativo liberado.'
-          : 'Bem-vindo de volta ao Brasa & Brito.',
-        'ok',
-      );
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Falha no login social.';
-      if (!msg.includes('popup-closed-by-user')) {
-        pushToast('Erro no login', 'Não foi possível autenticar com o Google.', 'err');
+        for (const o of nextList) nextMap.set(o.id, o.status);
+        prevStatusRef.current = nextMap;
+        ordersBootstrappedRef.current = true;
+        setOrders(nextList);
+      } catch {
+        // Non-blocking polling error
       }
-    }
-  }, [pushToast]);
+    },
+    [adminToken, pushToast],
+  );
 
-  const signOut = useCallback(async () => {
-    await logoutUser();
-    if (activeView === 'admin') setActiveView('store');
-    pushToast('Sessão encerrada', 'Você saiu da sua conta.', 'neutral');
-  }, [activeView, pushToast]);
+  // Initial load + periodic polling while tab is visible
+  useEffect(() => {
+    void fetchStoreData();
+    void fetchOrders();
+
+    const interval = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        void fetchStoreData();
+        void fetchOrders();
+      }
+    }, 20000);
+
+    return () => window.clearInterval(interval);
+  }, [fetchStoreData, fetchOrders]);
+
+  const refreshAdminStatus = useCallback(async () => {
+    try {
+      const resp = await fetch('/api/admin/auth-status', {
+        headers: adminToken ? { Authorization: `Bearer ${adminToken}` } : {},
+        cache: 'no-store',
+      });
+      if (resp.status === 503) {
+        setStorageMode('unconfigured');
+        setAdminAuthSource('unclaimed');
+        return;
+      }
+      if (!resp.ok) return;
+      const data = (await resp.json()) as {
+        source?: 'env' | 'claimed' | 'unclaimed';
+        authenticated?: boolean;
+        storage?: StorageMode;
+      };
+      if (data.storage) setStorageMode(data.storage);
+      if (data.source) setAdminAuthSource(data.source);
+      if (adminToken && data.authenticated === false) {
+        setAdminToken(null);
+      }
+    } catch {
+      // Ignore offline error
+    }
+  }, [adminToken]);
+
+  useEffect(() => {
+    void refreshAdminStatus();
+  }, [refreshAdminStatus]);
+
+  const setupAdminPassword = useCallback(
+    async (password: string) => {
+      const resp = await fetch('/api/admin/setup', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ password }),
+      });
+      const data = (await resp.json()) as { ok?: boolean; token?: string; error?: string };
+      if (!resp.ok || !data.token) {
+        throw new Error(data.error || 'Não foi possível definir a senha.');
+      }
+      setAdminToken(data.token);
+      setAdminAuthSource('claimed');
+      setIsAdminModalOpen(false);
+      setActiveView('admin');
+      ordersBootstrappedRef.current = false;
+      await fetchOrders(data.token);
+      pushToast('Senha configurada', 'Painel administrativo liberado com segurança.', 'ok');
+    },
+    [fetchOrders, pushToast],
+  );
+
+  const loginAdminWithPassword = useCallback(
+    async (password: string) => {
+      const resp = await fetch('/api/admin/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ password }),
+      });
+      const data = (await resp.json()) as {
+        ok?: boolean;
+        token?: string;
+        source?: 'env' | 'claimed';
+        error?: string;
+      };
+      if (!resp.ok || !data.token) {
+        throw new Error(data.error || 'Senha incorreta.');
+      }
+      setAdminToken(data.token);
+      if (data.source) setAdminAuthSource(data.source);
+      setIsAdminModalOpen(false);
+      setActiveView('admin');
+      ordersBootstrappedRef.current = false;
+      await fetchOrders(data.token);
+      pushToast('Painel liberado', 'Acesso administrativo autenticado.', 'ok');
+    },
+    [fetchOrders, pushToast],
+  );
+
+  const changeAdminPassword = useCallback(
+    async (currentPassword: string, newPassword: string) => {
+      if (!adminToken) throw new Error('Sessão administrativa expirada.');
+      const resp = await fetch('/api/admin/change-password', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${adminToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ currentPassword, newPassword }),
+      });
+      const data = (await resp.json()) as { ok?: boolean; token?: string; error?: string };
+      if (!resp.ok || !data.token) {
+        throw new Error(data.error || 'Não foi possível alterar a senha.');
+      }
+      setAdminToken(data.token);
+      pushToast('Senha atualizada', 'A nova senha do painel já está ativa.', 'ok');
+    },
+    [adminToken, pushToast],
+  );
+
+  const lockAdmin = useCallback(() => {
+    setAdminToken(null);
+    if (activeView === 'admin') {
+      setActiveView('store');
+    }
+    ordersBootstrappedRef.current = false;
+    void fetchOrders(null);
+    pushToast('Painel bloqueado', 'Sessão administrativa encerrada.', 'neutral');
+  }, [activeView, fetchOrders, pushToast]);
 
   const enablePushNotifications = useCallback(async () => {
     const res = await requestPushPermission();
     setPushPermission(res);
     if (res === 'granted') {
       pushToast('Notificações ativas', 'Você receberá alertas em tempo real dos seus pedidos.', 'ok');
-      dispatchPushNotification('Brasa & Brito', 'Alertas em tempo real ativados com sucesso.');
+      dispatchPushNotification('Brasa & Brito', 'Alertas ativados com sucesso.');
     } else if (res === 'denied') {
       pushToast('Permissão negada', 'Ative as notificações nas configurações do navegador.', 'warn');
     }
   }, [pushToast]);
 
-  // Cart calculations
   const cartItems = useMemo<CartItem[]>(() => {
     return Object.entries(cart)
       .map(([id, quantity]) => {
@@ -502,14 +468,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const addToCart = useCallback(
     (product: Product) => {
-      if (product.off || product.stock <= 0) {
-        pushToast('Item indisponível', `${product.name} está sem estoque no momento.`, 'warn');
+      if (product.off) {
+        pushToast('Item indisponível', `${product.name} está pausado no cardápio no momento.`, 'warn');
         return;
       }
       setCart((prev) => {
         const current = prev[product.id] || 0;
-        if (current + 1 > product.stock) {
-          pushToast('Limite de estoque', `Temos apenas ${product.stock} ${product.unit} de ${product.name}.`, 'warn');
+        if (current >= 50) {
+          pushToast('Limite por pedido', 'Máximo de 50 unidades por item.', 'warn');
           return prev;
         }
         return { ...prev, [product.id]: current + 1 };
@@ -518,25 +484,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     [pushToast],
   );
 
-  const updateCartQty = useCallback(
-    (productId: string, delta: number) => {
-      const product = products.find((p) => p.id === productId);
-      setCart((prev) => {
-        const next = (prev[productId] || 0) + delta;
-        if (next <= 0) {
-          const copy = { ...prev };
-          delete copy[productId];
-          return copy;
-        }
-        if (product && next > product.stock) {
-          pushToast('Limite de estoque', `Estoque máximo: ${product.stock}.`, 'warn');
-          return prev;
-        }
-        return { ...prev, [productId]: next };
-      });
-    },
-    [products, pushToast],
-  );
+  const updateCartQty = useCallback((productId: string, delta: number) => {
+    setCart((prev) => {
+      const next = (prev[productId] || 0) + delta;
+      if (next <= 0) {
+        const copy = { ...prev };
+        delete copy[productId];
+        return copy;
+      }
+      return { ...prev, [productId]: Math.min(50, next) };
+    });
+  }, []);
 
   const removeFromCart = useCallback((productId: string) => {
     setCart((prev) => {
@@ -548,165 +506,60 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const clearCart = useCallback(() => setCart({}), []);
 
-  // Place Order with atomic inventory deduction & loyalty points
   const placeOrder = useCallback(
     async (input: PlaceOrderInput): Promise<Order> => {
-      if (!user) throw new Error('Faça login com sua conta Google para finalizar o pedido.');
       if (cartItems.length === 0) throw new Error('Sua sacola está vazia.');
       if (cartItems.length > 30) throw new Error('Limite máximo de 30 itens diferentes por pedido.');
 
-      const orderId = `ord_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-      const orderNumber = `#BB-${String(Date.now()).slice(-4)}`;
-      const loyaltyPointsEarned = Math.min(500, Math.max(1, Math.floor(cartTotal / 2)));
-
-      const cleanPhone = input.phone?.trim().slice(0, 30) ?? '';
-      const cleanNote = input.note.trim();
-      const combinedNote = cleanPhone
-        ? cleanNote
-          ? `Tel: ${cleanPhone} · ${cleanNote}`
-          : `Tel: ${cleanPhone}`
-        : cleanNote;
-
-      const orderDoc: Order = {
-        id: orderId,
-        orderNumber,
-        userId: user.uid,
-        customerName: input.customerName.trim().slice(0, 100),
-        ...(user.email ? { customerEmail: user.email.slice(0, 120) } : {}),
-        mode: input.mode,
-        ...(input.mode === 'entrega' ? { address: input.address.trim().slice(0, 240) } : {}),
-        ...(combinedNote ? { note: combinedNote.slice(0, 300) } : {}),
-        items: cartItems.map((ci) => ({
-          productId: ci.product.id,
-          name: ci.product.name,
-          price: ci.product.price,
-          quantity: ci.quantity,
-        })),
-        subtotal: cartSubtotal,
-        deliveryFee,
-        total: cartTotal,
-        paymentMethod: input.paymentMethod,
-        paymentStatus: input.paymentStatus ?? 'pending',
-        paymentRef: input.paymentRef.slice(0, 120),
-        status: 'received',
-        reviewed: false,
-        loyaltyPointsEarned,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      };
-
-      const batch = writeBatch(db);
-      batch.set(doc(db, 'orders', orderId), orderDoc);
-
-      // Update product stocks & append inventory logs if seeded in Firestore
-      if (productsLoadedFromDb) {
-        for (const ci of cartItems) {
-          const newStock = Math.max(0, ci.product.stock - ci.quantity);
-          batch.update(doc(db, 'products', ci.product.id), {
-            stock: newStock,
-            updatedAt: serverTimestamp(),
-          });
-          const logId = `log_${Date.now()}_${ci.product.id}`;
-          batch.set(doc(db, 'inventoryLogs', logId), {
-            id: logId,
+      const resp = await fetch('/api/orders', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          customerName: input.customerName,
+          phone: input.phone,
+          mode: input.mode,
+          address: input.address,
+          note: input.note,
+          paymentMethod: input.paymentMethod,
+          paymentRef: input.paymentRef,
+          items: cartItems.map((ci) => ({
             productId: ci.product.id,
-            productName: ci.product.name.slice(0, 120),
-            delta: -ci.quantity,
-            reason: 'order',
-            actorUid: user.uid,
-            createdAt: serverTimestamp(),
-          });
-        }
+            quantity: ci.quantity,
+          })),
+        }),
+      });
+
+      const data = (await resp.json()) as { order?: Order; error?: string };
+      if (!resp.ok || !data.order) {
+        throw new Error(data.error || 'Não foi possível enviar o pedido.');
       }
 
-      // Increment user loyalty points & orders count
-      if (userProfile) {
-        batch.update(doc(db, 'users', user.uid), {
-          loyaltyPoints: userProfile.loyaltyPoints + loyaltyPointsEarned,
-          ordersCount: userProfile.ordersCount + 1,
-          updatedAt: serverTimestamp(),
-        });
-      }
-
-      // Persist last used address and phone in private PII subcollection
-      if ((input.mode === 'entrega' && input.address.trim()) || cleanPhone) {
-        batch.set(
-          doc(db, 'users', user.uid, 'private', 'info'),
-          {
-            email: (user.email || '').slice(0, 120),
-            ...(input.mode === 'entrega' && input.address.trim()
-              ? { defaultAddress: input.address.trim().slice(0, 240) }
-              : {}),
-            ...(cleanPhone ? { phone: cleanPhone } : {}),
-            updatedAt: serverTimestamp(),
-          },
-          { merge: true },
-        );
-      }
-
-      try {
-        await batch.commit();
-      } catch (err) {
-        handleFirestoreError(err, OperationType.WRITE, `orders/${orderId}`);
-      }
-
-      clearCart();
-      setIsCartOpen(false);
-      setActiveView('orders');
-      pushToast(
-        `Pedido ${orderNumber} enviado`,
-        `Acompanhe o preparo em tempo real. Você ganhou +${loyaltyPointsEarned} Pontos Brasa.`,
-        'ok',
-      );
-      dispatchPushNotification(
-        `Pedido ${orderNumber} recebido`,
-        'Seu pedido já foi encaminhado para a chapa.',
-        orderId,
-      );
-
-      return orderDoc;
+      saveOrderId(data.order.id);
+      prevStatusRef.current.set(data.order.id, data.order.status);
+      setOrders((prev) => [data.order!, ...prev.filter((o) => o.id !== data.order!.id)]);
+      return data.order;
     },
-    [
-      user,
-      cartItems,
-      cartTotal,
-      cartSubtotal,
-      deliveryFee,
-      productsLoadedFromDb,
-      userProfile,
-      clearCart,
-      pushToast,
-    ],
+    [cartItems],
   );
 
-  // Submit post-sale verified review
   const submitReview = useCallback(
     async (orderId: string, rating: number, comment: string) => {
-      if (!user) throw new Error('Autenticação necessária.');
-      const reviewId = `rev_${orderId}`;
-      const batch = writeBatch(db);
-      batch.set(doc(db, 'reviews', reviewId), {
-        id: reviewId,
-        orderId,
-        userId: user.uid,
-        authorName: (user.displayName || 'Cliente').slice(0, 80),
-        rating: Math.min(5, Math.max(1, Math.round(rating))),
-        comment: comment.trim().slice(0, 500),
-        createdAt: serverTimestamp(),
+      const resp = await fetch('/api/reviews', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ orderId, rating, comment }),
       });
-      batch.update(doc(db, 'orders', orderId), {
-        reviewed: true,
-        updatedAt: serverTimestamp(),
-      });
-      try {
-        await batch.commit();
-        pushToast('Avaliação enviada', 'Obrigado pelo feedback! Sua opinião fortalece nossa cozinha.', 'ok');
-      } catch (err) {
-        pushToast('Erro ao avaliar', 'Não foi possível enviar sua avaliação. Tente novamente.', 'err');
-        handleFirestoreError(err, OperationType.WRITE, `reviews/${reviewId}`);
+      const data = (await resp.json()) as { review?: Review; error?: string };
+      if (!resp.ok || !data.review) {
+        pushToast('Erro ao avaliar', data.error || 'Tente novamente em instantes.', 'err');
+        throw new Error(data.error || 'Erro ao avaliar pedido.');
       }
+
+      setReviews((prev) => [data.review!, ...prev.filter((r) => r.id !== data.review!.id)]);
+      setOrders((prev) => prev.map((o) => (o.id === orderId ? { ...o, reviewed: true } : o)));
+      pushToast('Avaliação registrada', 'Obrigado pelo feedback! Sua opinião aparece na loja.', 'ok');
     },
-    [user, pushToast],
+    [pushToast],
   );
 
   const reorderOrder = useCallback(
@@ -717,19 +570,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
       for (const item of order.items) {
         const product = products.find((p) => p.id === item.productId);
-        if (!product || product.off || product.stock <= 0) {
+        if (!product || product.off) {
           skippedCount += 1;
           continue;
         }
-        const qty = Math.min(item.quantity, product.stock);
-        if (qty > 0) {
-          nextCart[product.id] = qty;
-          addedCount += 1;
-        }
+        const qty = Math.min(50, Math.max(1, item.quantity));
+        nextCart[product.id] = qty;
+        addedCount += 1;
       }
 
       if (addedCount === 0) {
-        pushToast('Itens indisponíveis', 'Os itens desse pedido estão sem estoque no momento.', 'warn');
+        pushToast('Itens indisponíveis', 'Os itens desse pedido estão pausados no cardápio no momento.', 'warn');
         return;
       }
 
@@ -745,145 +596,154 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     [products, pushToast],
   );
 
-  // Admin: update order status
   const updateOrderStatus = useCallback(
     async (orderId: string, status: OrderStatus) => {
-      try {
-        await updateDoc(doc(db, 'orders', orderId), {
-          status,
-          updatedAt: serverTimestamp(),
-        });
-        pushToast('Status atualizado', `Pedido alterado para ${ORDER_STATUS_META[status].label}.`, 'ok');
-      } catch (err) {
-        pushToast('Erro ao atualizar pedido', 'Verifique sua conexão e tente novamente.', 'err');
-        handleFirestoreError(err, OperationType.UPDATE, `orders/${orderId}`);
+      if (!adminToken) return;
+      const resp = await fetch('/api/admin/orders', {
+        method: 'PATCH',
+        headers: {
+          Authorization: `Bearer ${adminToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ orderId, status }),
+      });
+      if (!resp.ok) {
+        const err = (await resp.json().catch(() => ({}))) as { error?: string };
+        pushToast('Erro ao atualizar pedido', err.error || 'Tente novamente.', 'err');
+        return;
       }
+      setOrders((prev) =>
+        prev.map((o) => (o.id === orderId ? { ...o, status, updatedAt: new Date().toISOString() } : o)),
+      );
+      pushToast('Status atualizado', `Pedido alterado para ${ORDER_STATUS_META[status].label}.`, 'ok');
     },
-    [pushToast],
+    [adminToken, pushToast],
   );
 
-  // Admin: mark order payment status
   const updateOrderPaymentStatus = useCallback(
     async (orderId: string, paymentStatus: 'pending' | 'paid') => {
-      try {
-        await updateDoc(doc(db, 'orders', orderId), {
-          paymentStatus,
-          updatedAt: serverTimestamp(),
-        });
-        pushToast(
-          paymentStatus === 'paid' ? 'Pagamento confirmado' : 'Pagamento pendente',
-          paymentStatus === 'paid' ? 'Marcado como pago.' : 'Marcado como a receber.',
-          'ok',
-        );
-      } catch (err) {
-        pushToast('Erro ao atualizar pagamento', 'Não foi possível alterar o status de pagamento.', 'err');
-        handleFirestoreError(err, OperationType.UPDATE, `orders/${orderId}`);
+      if (!adminToken) return;
+      const resp = await fetch('/api/admin/orders', {
+        method: 'PATCH',
+        headers: {
+          Authorization: `Bearer ${adminToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ orderId, paymentStatus }),
+      });
+      if (!resp.ok) {
+        const err = (await resp.json().catch(() => ({}))) as { error?: string };
+        pushToast('Erro ao atualizar pagamento', err.error || 'Tente novamente.', 'err');
+        return;
       }
+      setOrders((prev) =>
+        prev.map((o) =>
+          o.id === orderId ? { ...o, paymentStatus, updatedAt: new Date().toISOString() } : o,
+        ),
+      );
+      pushToast(
+        paymentStatus === 'paid' ? 'Pagamento confirmado' : 'Pagamento pendente',
+        paymentStatus === 'paid' ? 'Marcado como pago.' : 'Marcado como a receber.',
+        'ok',
+      );
     },
-    [pushToast],
+    [adminToken, pushToast],
   );
 
-  // Admin: save or create product
   const saveProduct = useCallback(
     async (product: Omit<Product, 'updatedAt'>, isNew: boolean) => {
-      try {
-        const cleanName = product.name.trim().slice(0, 120);
-        if (cleanName.length < 2) {
-          pushToast('Nome muito curto', 'O nome do item deve ter pelo menos 2 caracteres.', 'warn');
-          return;
-        }
-        const cleanData: Record<string, unknown> = {
-          id: product.id,
-          cat: product.cat,
-          name: cleanName,
-          desc: product.desc.trim().slice(0, 500),
-          price: Math.min(10000, Math.max(0, Number(product.price) || 0)),
-          off: Boolean(product.off),
-          stock: Math.min(100000, Math.max(0, Math.round(Number(product.stock) || 0))),
-          minStock: Math.min(10000, Math.max(0, Math.round(Number(product.minStock) || 0))),
-          unit: product.unit.trim().slice(0, 30) || 'un',
-          updatedAt: serverTimestamp(),
-        };
-        if (product.emoji?.trim()) cleanData.emoji = product.emoji.trim().slice(0, 16);
-        if (product.img?.trim()) cleanData.img = product.img.trim().slice(0, 500);
-        if (product.tag?.trim()) cleanData.tag = product.tag.trim().slice(0, 40);
-
-        await setDoc(doc(db, 'products', product.id), cleanData);
-        pushToast(isNew ? 'Item adicionado' : 'Item atualizado', `${cleanName} salvo no cardápio.`, 'ok');
-      } catch (err) {
-        pushToast('Erro ao salvar item', 'Verifique os dados e tente novamente.', 'err');
-        handleFirestoreError(err, OperationType.WRITE, `products/${product.id}`);
+      if (!adminToken) return;
+      const cleanName = product.name.trim().slice(0, 120);
+      if (cleanName.length < 2) {
+        pushToast('Nome muito curto', 'O nome do item deve ter pelo menos 2 caracteres.', 'warn');
+        return;
       }
+
+      const resp = await fetch('/api/admin/products', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${adminToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(product),
+      });
+      const data = (await resp.json()) as { ok?: boolean; product?: Product; error?: string };
+      if (!resp.ok || !data.product) {
+        pushToast('Erro ao salvar item', data.error || 'Tente novamente.', 'err');
+        return;
+      }
+
+      setProducts((prev) => {
+        const exists = prev.some((p) => p.id === data.product!.id);
+        return exists
+          ? prev.map((p) => (p.id === data.product!.id ? data.product! : p))
+          : [...prev, data.product!];
+      });
+      pushToast(isNew ? 'Item adicionado' : 'Item atualizado', `${cleanName} salvo para todos os clientes.`, 'ok');
     },
-    [pushToast],
+    [adminToken, pushToast],
   );
 
   const deleteProduct = useCallback(
     async (productId: string) => {
-      try {
-        await deleteDoc(doc(db, 'products', productId));
-        pushToast('Item removido', 'Produto excluído do cardápio.', 'neutral');
-      } catch (err) {
-        pushToast('Erro ao excluir item', 'Não foi possível remover o item.', 'err');
-        handleFirestoreError(err, OperationType.DELETE, `products/${productId}`);
-      }
-    },
-    [pushToast],
-  );
-
-  const adjustStock = useCallback(
-    async (product: Product, delta: number, reason: 'restock' | 'adjustment') => {
-      if (!user) return;
-      const newStock = Math.min(100000, Math.max(0, product.stock + delta));
-      const actualDelta = newStock - product.stock;
-      if (actualDelta === 0) return;
-      const logId = `log_${Date.now()}_${product.id}`;
-
-      const batch = writeBatch(db);
-      batch.update(doc(db, 'products', product.id), {
-        stock: newStock,
-        updatedAt: serverTimestamp(),
+      if (!adminToken) return;
+      const resp = await fetch(`/api/admin/products?id=${encodeURIComponent(productId)}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${adminToken}` },
       });
-      batch.set(doc(db, 'inventoryLogs', logId), {
-        id: logId,
-        productId: product.id,
-        productName: product.name.slice(0, 120),
-        delta: actualDelta,
-        reason,
-        actorUid: user.uid,
-        createdAt: serverTimestamp(),
-      });
-
-      try {
-        await batch.commit();
-        pushToast('Estoque atualizado', `${product.name}: ${newStock} ${product.unit}`, 'ok');
-      } catch (err) {
-        pushToast('Erro no estoque', 'Não foi possível atualizar o estoque.', 'err');
-        handleFirestoreError(err, OperationType.WRITE, `products/${product.id}`);
+      if (!resp.ok) {
+        const err = (await resp.json().catch(() => ({}))) as { error?: string };
+        pushToast('Erro ao excluir item', err.error || 'Tente novamente.', 'err');
+        return;
       }
+      setProducts((prev) => prev.filter((p) => p.id !== productId));
+      pushToast('Item removido', 'Produto excluído do cardápio.', 'neutral');
     },
-    [user, pushToast],
+    [adminToken, pushToast],
   );
 
   const updateStoreConfig = useCallback(
     async (cfg: Omit<StoreConfig, 'updatedAt'>) => {
-      try {
-        const trimmedTime = cfg.estimatedTime.trim().slice(0, 50);
-        await setDoc(doc(db, 'storeConfig', 'main'), {
-          isOpen: Boolean(cfg.isOpen),
-          deliveryFee: Math.min(500, Math.max(0, Number(cfg.deliveryFee) || 0)),
-          freeDeliveryThreshold: Math.min(5000, Math.max(0, Number(cfg.freeDeliveryThreshold) || 0)),
-          estimatedTime: trimmedTime.length >= 2 ? trimmedTime : '35 a 50 min',
-          updatedAt: serverTimestamp(),
-        });
-        pushToast('Configurações salvas', 'Parâmetros da loja atualizados em tempo real.', 'ok');
-      } catch (err) {
-        pushToast('Erro ao salvar configurações', 'Verifique os valores informados.', 'err');
-        handleFirestoreError(err, OperationType.WRITE, 'storeConfig/main');
+      if (!adminToken) return;
+      const resp = await fetch('/api/admin/store-config', {
+        method: 'PUT',
+        headers: {
+          Authorization: `Bearer ${adminToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(cfg),
+      });
+      const data = (await resp.json()) as { ok?: boolean; storeConfig?: StoreConfig; error?: string };
+      if (!resp.ok || !data.storeConfig) {
+        pushToast('Erro ao salvar configurações', data.error || 'Tente novamente.', 'err');
+        return;
       }
+      setStoreConfig(data.storeConfig);
+      pushToast('Configurações salvas', 'Parâmetros da loja atualizados para todos os clientes.', 'ok');
     },
-    [pushToast],
+    [adminToken, pushToast],
   );
+
+  const resetDefaultCatalog = useCallback(async () => {
+    if (!adminToken) return;
+    const resp = await fetch('/api/admin/reset-catalog', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${adminToken}` },
+    });
+    const data = (await resp.json()) as {
+      ok?: boolean;
+      products?: Product[];
+      storeConfig?: StoreConfig;
+      error?: string;
+    };
+    if (!resp.ok) {
+      pushToast('Erro ao restaurar', data.error || 'Tente novamente.', 'err');
+      return;
+    }
+    if (Array.isArray(data.products)) setProducts(data.products);
+    if (data.storeConfig) setStoreConfig(data.storeConfig);
+    pushToast('Padrão restaurado', 'Cardápio e taxas voltaram ao padrão inicial.', 'ok');
+  }, [adminToken, pushToast]);
 
   return (
     <AppContext.Provider
@@ -892,19 +752,21 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         toggleTheme,
         activeView,
         setActiveView,
-        user,
-        authReady,
-        userProfile,
-        userPrivate,
+        storageMode,
         isAdmin,
-        signIn,
-        signOut,
+        adminAuthSource,
+        isAdminModalOpen,
+        setIsAdminModalOpen,
+        refreshAdminStatus,
+        setupAdminPassword,
+        loginAdminWithPassword,
+        changeAdminPassword,
+        lockAdmin,
         products,
         productsLoading,
         storeConfig,
         orders,
         reviews,
-        inventoryLogs,
         cart,
         cartItems,
         cartCount,
@@ -926,8 +788,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         updateOrderPaymentStatus,
         saveProduct,
         deleteProduct,
-        adjustStock,
         updateStoreConfig,
+        resetDefaultCatalog,
         toasts,
         pushToast,
         dismissToast,
@@ -939,9 +801,3 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     </AppContext.Provider>
   );
 };
-
-export function useApp() {
-  const ctx = useContext(AppContext);
-  if (!ctx) throw new Error('useApp deve ser usado dentro de AppProvider.');
-  return ctx;
-}

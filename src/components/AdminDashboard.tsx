@@ -1,6 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  AlertTriangle,
   ArrowLeft,
   BarChart3,
   Bell,
@@ -8,10 +7,11 @@ import {
   Check,
   CheckCircle2,
   Download,
-  Package,
+  Lock,
   Plus,
   Printer,
   Search,
+  Settings,
   ShoppingBag,
   Star,
   Trash2,
@@ -19,8 +19,8 @@ import {
   UtensilsCrossed,
   X,
 } from 'lucide-react';
+import { CATEGORIES, STORE_INFO } from '../config/restaurant';
 import { useApp } from '../contexts/AppContext';
-import { CATEGORIES, STORE_INFO } from '../data/seedMenu';
 import { CategoryId, Order, OrderStatus, Product } from '../types';
 import {
   exportOrdersCSV,
@@ -31,16 +31,18 @@ import {
   toMillis,
 } from '../utils/format';
 
-type AdminTab = 'overview' | 'orders' | 'menu' | 'inventory';
+type AdminTab = 'overview' | 'orders' | 'menu' | 'settings';
 type OrderFilter = 'active' | 'received' | 'preparing' | 'ready_delivering' | 'all';
 
 function playKitchenChime() {
   try {
-    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
     if (!AudioCtx) return;
     const ctx = new AudioCtx();
     const now = ctx.currentTime;
-    const notes = [587.33, 880]; // D5 -> A5
+    const notes = [587.33, 880];
     notes.forEach((freq, idx) => {
       const osc = ctx.createOscillator();
       const gain = ctx.createGain();
@@ -62,30 +64,31 @@ function playKitchenChime() {
 export const AdminDashboard: React.FC = () => {
   const {
     isAdmin,
+    storageMode,
+    adminAuthSource,
+    lockAdmin,
+    changeAdminPassword,
     setActiveView,
     orders,
     products,
     reviews,
-    inventoryLogs,
     storeConfig,
     updateOrderStatus,
     updateOrderPaymentStatus,
     saveProduct,
     deleteProduct,
-    adjustStock,
     updateStoreConfig,
+    resetDefaultCatalog,
   } = useApp();
 
   const [tab, setTab] = useState<AdminTab>('overview');
   const [orderFilter, setOrderFilter] = useState<OrderFilter>('active');
   const [orderSearch, setOrderSearch] = useState('');
   const [menuSearch, setMenuSearch] = useState('');
-  const [inventorySearch, setInventorySearch] = useState('');
   const [soundEnabled, setSoundEnabled] = useState(true);
   const [ticketOrder, setTicketOrder] = useState<Order | null>(null);
   const prevReceivedCountRef = useRef<number | null>(null);
 
-  // Menu Editor state
   const [editingId, setEditingId] = useState<string | null>(null);
   const [formName, setFormName] = useState('');
   const [formCat, setFormCat] = useState<CategoryId>('burgers');
@@ -94,16 +97,19 @@ export const AdminDashboard: React.FC = () => {
   const [formTag, setFormTag] = useState('');
   const [formEmoji, setFormEmoji] = useState('🍔');
   const [formImg, setFormImg] = useState('');
-  const [formStock, setFormStock] = useState('20');
-  const [formMinStock, setFormMinStock] = useState('5');
   const [formUnit, setFormUnit] = useState('un');
   const [formOff, setFormOff] = useState(false);
 
-  // Store Config state
   const [cfgOpen, setCfgOpen] = useState(storeConfig.isOpen);
   const [cfgFee, setCfgFee] = useState(String(storeConfig.deliveryFee));
   const [cfgFree, setCfgFree] = useState(String(storeConfig.freeDeliveryThreshold));
   const [cfgTime, setCfgTime] = useState(storeConfig.estimatedTime);
+
+  const [currentPass, setCurrentPass] = useState('');
+  const [newPass, setNewPass] = useState('');
+  const [confirmNewPass, setConfirmNewPass] = useState('');
+  const [passError, setPassError] = useState<string | null>(null);
+  const [passSaving, setPassSaving] = useState(false);
 
   useEffect(() => {
     setCfgOpen(storeConfig.isOpen);
@@ -112,7 +118,6 @@ export const AdminDashboard: React.FC = () => {
     setCfgTime(storeConfig.estimatedTime);
   }, [storeConfig]);
 
-  // Kitchen chime when a new 'received' order arrives
   useEffect(() => {
     if (!isAdmin) return;
     const receivedCount = orders.filter((o) => o.status === 'received').length;
@@ -130,7 +135,6 @@ export const AdminDashboard: React.FC = () => {
     return () => window.removeEventListener('keydown', onKey);
   }, [ticketOrder]);
 
-  // Analytics & KPIs
   const metrics = useMemo(() => {
     const validOrders = orders.filter((o) => o.status !== 'cancelled');
     const revenue = validOrders.reduce((s, o) => s + o.total, 0);
@@ -139,10 +143,10 @@ export const AdminDashboard: React.FC = () => {
     const avgRating = reviews.length ? reviews.reduce((s, r) => s + r.rating, 0) / reviews.length : 5.0;
 
     const cardTotal = validOrders
-      .filter((o) => o.paymentMethod === 'card_delivery' || o.paymentMethod === 'credit_card')
+      .filter((o) => o.paymentMethod === 'card_delivery')
       .reduce((s, o) => s + o.total, 0);
     const cashTotal = validOrders
-      .filter((o) => o.paymentMethod === 'cash' || o.paymentMethod === 'pix')
+      .filter((o) => o.paymentMethod === 'cash')
       .reduce((s, o) => s + o.total, 0);
 
     const paidTotal = validOrders
@@ -197,7 +201,7 @@ export const AdminDashboard: React.FC = () => {
     };
   }, [orders, reviews]);
 
-  const lowStockProducts = useMemo(() => products.filter((p) => p.stock <= p.minStock), [products]);
+  const pausedCount = useMemo(() => products.filter((p) => p.off).length, [products]);
 
   const displayedOrders = useMemo(() => {
     const q = orderSearch.trim().toLowerCase();
@@ -226,12 +230,6 @@ export const AdminDashboard: React.FC = () => {
     );
   }, [products, menuSearch]);
 
-  const filteredInventoryProducts = useMemo(() => {
-    const q = inventorySearch.trim().toLowerCase();
-    if (!q) return products;
-    return products.filter((p) => p.name.toLowerCase().includes(q));
-  }, [products, inventorySearch]);
-
   if (!isAdmin) {
     return null;
   }
@@ -245,8 +243,6 @@ export const AdminDashboard: React.FC = () => {
     setFormTag(p.tag || '');
     setFormEmoji(p.emoji || '🍔');
     setFormImg(p.img || '');
-    setFormStock(String(p.stock));
-    setFormMinStock(String(p.minStock));
     setFormUnit(p.unit);
     setFormOff(p.off);
   };
@@ -260,8 +256,6 @@ export const AdminDashboard: React.FC = () => {
     setFormTag('');
     setFormEmoji('🍔');
     setFormImg('');
-    setFormStock('20');
-    setFormMinStock('5');
     setFormUnit('un');
     setFormOff(false);
   };
@@ -282,8 +276,6 @@ export const AdminDashboard: React.FC = () => {
           img: formImg,
           tag: formTag,
           off: formOff,
-          stock: Number(formStock) || 0,
-          minStock: Number(formMinStock) || 0,
           unit: formUnit,
         },
         isNew,
@@ -314,7 +306,34 @@ export const AdminDashboard: React.FC = () => {
     });
   };
 
-  const getNextStatusAction = (order: { status: OrderStatus; mode: 'entrega' | 'retirada' }): { next: OrderStatus; label: string } | null => {
+  const handleChangeAdminPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setPassError(null);
+    if (newPass.trim().length < 6) {
+      setPassError('A nova senha deve ter pelo menos 6 caracteres.');
+      return;
+    }
+    if (newPass !== confirmNewPass) {
+      setPassError('A confirmação não confere com a nova senha.');
+      return;
+    }
+    setPassSaving(true);
+    try {
+      await changeAdminPassword(currentPass.trim(), newPass.trim());
+      setCurrentPass('');
+      setNewPass('');
+      setConfirmNewPass('');
+    } catch (err) {
+      setPassError(err instanceof Error ? err.message : 'Não foi possível alterar a senha.');
+    } finally {
+      setPassSaving(false);
+    }
+  };
+
+  const getNextStatusAction = (order: {
+    status: OrderStatus;
+    mode: 'entrega' | 'retirada';
+  }): { next: OrderStatus; label: string } | null => {
     if (order.status === 'received') return { next: 'preparing', label: 'Iniciar preparo' };
     if (order.status === 'preparing') {
       return order.mode === 'entrega'
@@ -329,7 +348,6 @@ export const AdminDashboard: React.FC = () => {
 
   return (
     <section className="max-w-[1160px] mx-auto px-5 py-8 space-y-7 min-h-[75vh]">
-      {/* Top Bar */}
       <div className="flex flex-wrap items-center justify-between gap-4 pb-5 border-b border-[var(--line)]">
         <div>
           <button
@@ -365,17 +383,36 @@ export const AdminDashboard: React.FC = () => {
             <Download className="w-3.5 h-3.5" aria-hidden="true" />
             <span>Exportar relatório CSV</span>
           </button>
+          <button
+            type="button"
+            onClick={lockAdmin}
+            className="inline-flex items-center gap-2 min-h-[40px] px-3.5 py-2 border border-[var(--line)] text-xs font-medium text-[var(--mut)] hover:text-[var(--ink)] hover:border-[var(--ink)] rounded-[3px]"
+          >
+            <Lock className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>Bloquear painel</span>
+          </button>
         </div>
       </div>
 
-      {/* Navigation Tabs */}
+      {storageMode === 'unconfigured' && (
+        <div
+          role="alert"
+          className="border border-[var(--warn)]/40 bg-[var(--bg2)] px-4 py-3 rounded-[3px] text-xs text-[var(--mut)] leading-relaxed"
+        >
+          <strong className="text-[var(--warn)]">Banco Cloudflare D1 não conectado:</strong> no painel do{' '}
+          <strong className="text-[var(--ink)]">Cloudflare Pages</strong>, acesse{' '}
+          <span className="text-[var(--ink)]">Configurações → Ligações (Bindings) → Adicionar → Banco de dados D1</span>{' '}
+          e defina o nome da variável como <span className="font-mono-num text-[var(--ink)]">DB</span> para salvar preços, cardápio e pedidos para todos os clientes.
+        </div>
+      )}
+
       <div className="flex gap-2 overflow-x-auto no-scrollbar pb-1">
         {(
           [
             ['overview', 'Visão Geral & Relatórios', BarChart3],
             ['orders', `Pedidos (${metrics.activeCount})`, ShoppingBag],
-            ['menu', `Cardápio (${products.length})`, UtensilsCrossed],
-            ['inventory', `Estoque${lowStockProducts.length ? ` · ${lowStockProducts.length} baixo` : ''}`, Package],
+            ['menu', `Cardápio (${products.length}${pausedCount ? ` · ${pausedCount} pausados` : ''})`, UtensilsCrossed],
+            ['settings', 'Loja & Taxas', Settings],
           ] as const
         ).map(([id, label, Icon]) => {
           const active = tab === id;
@@ -398,10 +435,8 @@ export const AdminDashboard: React.FC = () => {
         })}
       </div>
 
-      {/* TAB 1: OVERVIEW & REPORTS */}
       {tab === 'overview' && (
         <div className="space-y-8">
-          {/* 4-Column KPI Strip */}
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
             <div className="border border-[var(--line)] bg-[var(--bg2)] p-5 rounded-[3px]">
               <p className="text-xs text-[var(--mut)]">Faturamento total</p>
@@ -427,28 +462,7 @@ export const AdminDashboard: React.FC = () => {
             </div>
           </div>
 
-          {/* Low Stock Warning */}
-          {lowStockProducts.length > 0 && (
-            <div className="border border-[var(--warn)]/40 bg-[var(--bg2)] p-4 flex flex-wrap items-center justify-between gap-3 rounded-[3px]">
-              <div className="flex items-center gap-2.5 text-sm">
-                <AlertTriangle className="w-4 h-4 text-[var(--warn)] shrink-0" aria-hidden="true" />
-                <span>
-                  <strong className="text-[var(--ink)]">{lowStockProducts.length} itens</strong> atingiram o estoque mínimo:{' '}
-                  <span className="text-[var(--mut)]">{lowStockProducts.map((p) => p.name).join(', ')}</span>
-                </span>
-              </div>
-              <button
-                type="button"
-                onClick={() => setTab('inventory')}
-                className="text-xs font-semibold text-[var(--acc)] underline"
-              >
-                Gerenciar estoque
-              </button>
-            </div>
-          )}
-
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-            {/* Revenue by Hour Bar Chart */}
             <div className="border border-[var(--line)] bg-[var(--bg2)] p-5 space-y-4 rounded-[3px]">
               <div className="flex items-center justify-between">
                 <h2 className="font-display text-xl font-bold">Vendas por horário</h2>
@@ -478,7 +492,7 @@ export const AdminDashboard: React.FC = () => {
                   Cartão: <strong className="font-mono-num text-[var(--ink)]">{formatBRL(metrics.cardTotal)}</strong>
                 </span>
                 <span>
-                  Dinheiro / Outros: <strong className="font-mono-num text-[var(--ink)]">{formatBRL(metrics.cashTotal)}</strong>
+                  Dinheiro: <strong className="font-mono-num text-[var(--ink)]">{formatBRL(metrics.cashTotal)}</strong>
                 </span>
                 <span>
                   Recebido: <strong className="font-mono-num text-[var(--ok)]">{formatBRL(metrics.paidTotal)}</strong>
@@ -486,7 +500,6 @@ export const AdminDashboard: React.FC = () => {
               </div>
             </div>
 
-            {/* Top Selling Products Table */}
             <div className="border border-[var(--line)] bg-[var(--bg2)] p-5 space-y-4 rounded-[3px]">
               <h2 className="font-display text-xl font-bold">Itens mais vendidos</h2>
               {metrics.topProducts.length === 0 ? (
@@ -518,7 +531,6 @@ export const AdminDashboard: React.FC = () => {
             </div>
           </div>
 
-          {/* Recent Customer Reviews */}
           <div className="border border-[var(--line)] bg-[var(--bg2)] p-5 space-y-4 rounded-[3px]">
             <div className="flex items-center justify-between gap-2">
               <h2 className="font-display text-xl font-bold">Avaliações recentes dos clientes</h2>
@@ -549,7 +561,6 @@ export const AdminDashboard: React.FC = () => {
         </div>
       )}
 
-      {/* TAB 2: LIVE ORDERS QUEUE */}
       {tab === 'orders' && (
         <div className="space-y-5">
           <div className="flex flex-wrap items-center justify-between gap-3">
@@ -692,10 +703,8 @@ export const AdminDashboard: React.FC = () => {
         </div>
       )}
 
-      {/* TAB 3: MENU MANAGEMENT */}
       {tab === 'menu' && (
         <div className="grid grid-cols-1 lg:grid-cols-[360px_1fr] gap-8 items-start">
-          {/* Product Form */}
           <form onSubmit={handleSaveProduct} className="border border-[var(--line)] bg-[var(--bg2)] p-5 space-y-3 rounded-[3px]">
             <h2 className="font-display text-xl font-bold">
               {editingId ? 'Editar item do cardápio' : 'Novo item no cardápio'}
@@ -747,67 +756,42 @@ export const AdminDashboard: React.FC = () => {
               className="w-full px-3 py-2 bg-[var(--bg)] border border-[var(--line)] text-sm rounded-[3px]"
             />
 
-            <div className="grid grid-cols-2 gap-2">
+            <div className="grid grid-cols-3 gap-2">
               <input
                 type="text"
                 maxLength={40}
                 value={formTag}
                 onChange={(e) => setFormTag(e.target.value)}
-                placeholder="Destaque (ex: Mais pedido)"
+                placeholder="Destaque"
+                className="col-span-2 w-full min-h-[40px] px-3 bg-[var(--bg)] border border-[var(--line)] text-sm rounded-[3px]"
+              />
+              <input
+                type="text"
+                maxLength={30}
+                value={formUnit}
+                onChange={(e) => setFormUnit(e.target.value)}
+                placeholder="Unid."
                 className="w-full min-h-[40px] px-3 bg-[var(--bg)] border border-[var(--line)] text-sm rounded-[3px]"
+              />
+            </div>
+
+            <div className="grid grid-cols-3 gap-2">
+              <input
+                type="text"
+                maxLength={500}
+                value={formImg}
+                onChange={(e) => setFormImg(e.target.value)}
+                placeholder="URL / caminho da imagem"
+                className="col-span-2 w-full min-h-[40px] px-3 bg-[var(--bg)] border border-[var(--line)] text-sm rounded-[3px]"
               />
               <input
                 type="text"
                 maxLength={16}
                 value={formEmoji}
                 onChange={(e) => setFormEmoji(e.target.value)}
-                placeholder="Ícone texto (opcional)"
+                placeholder="Emoji"
                 className="w-full min-h-[40px] px-3 bg-[var(--bg)] border border-[var(--line)] text-sm rounded-[3px]"
               />
-            </div>
-
-            <input
-              type="text"
-              maxLength={500}
-              value={formImg}
-              onChange={(e) => setFormImg(e.target.value)}
-              placeholder="Caminho da imagem (opcional)"
-              className="w-full min-h-[40px] px-3 bg-[var(--bg)] border border-[var(--line)] text-sm rounded-[3px]"
-            />
-
-            <div className="grid grid-cols-3 gap-2">
-              <div>
-                <label className="block text-[11px] text-[var(--mut)] mb-1">Estoque</label>
-                <input
-                  type="number"
-                  min="0"
-                  max="100000"
-                  value={formStock}
-                  onChange={(e) => setFormStock(e.target.value)}
-                  className="w-full min-h-[40px] px-2.5 bg-[var(--bg)] border border-[var(--line)] text-sm font-mono-num rounded-[3px]"
-                />
-              </div>
-              <div>
-                <label className="block text-[11px] text-[var(--mut)] mb-1">Mínimo</label>
-                <input
-                  type="number"
-                  min="0"
-                  max="10000"
-                  value={formMinStock}
-                  onChange={(e) => setFormMinStock(e.target.value)}
-                  className="w-full min-h-[40px] px-2.5 bg-[var(--bg)] border border-[var(--line)] text-sm font-mono-num rounded-[3px]"
-                />
-              </div>
-              <div>
-                <label className="block text-[11px] text-[var(--mut)] mb-1">Unidade</label>
-                <input
-                  type="text"
-                  maxLength={30}
-                  value={formUnit}
-                  onChange={(e) => setFormUnit(e.target.value)}
-                  className="w-full min-h-[40px] px-2.5 bg-[var(--bg)] border border-[var(--line)] text-sm rounded-[3px]"
-                />
-              </div>
             </div>
 
             <label className="flex items-center gap-2 text-sm pt-1 cursor-pointer">
@@ -817,7 +801,7 @@ export const AdminDashboard: React.FC = () => {
                 onChange={(e) => setFormOff(e.target.checked)}
                 className="w-4 h-4 accent-[var(--acc)]"
               />
-              <span>Marcar como indisponível no cardápio</span>
+              <span>Marcar como pausado/indisponível no cardápio</span>
             </label>
 
             <div className="flex gap-2 pt-2">
@@ -840,7 +824,6 @@ export const AdminDashboard: React.FC = () => {
             </div>
           </form>
 
-          {/* Product List */}
           <div className="space-y-3">
             <div className="relative">
               <Search className="w-4 h-4 text-[var(--mut)] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" aria-hidden="true" />
@@ -892,8 +875,6 @@ export const AdminDashboard: React.FC = () => {
                               img: p.img,
                               tag: p.tag,
                               off: !p.off,
-                              stock: p.stock,
-                              minStock: p.minStock,
                               unit: p.unit,
                             },
                             false,
@@ -927,172 +908,155 @@ export const AdminDashboard: React.FC = () => {
         </div>
       )}
 
-      {/* TAB 4: INVENTORY & STORE CONFIG */}
-      {tab === 'inventory' && (
-        <div className="space-y-8">
-          <div className="space-y-3">
-            <div className="relative max-w-sm">
-              <Search className="w-4 h-4 text-[var(--mut)] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" aria-hidden="true" />
-              <input
-                type="search"
-                value={inventorySearch}
-                onChange={(e) => setInventorySearch(e.target.value)}
-                placeholder="Buscar item no estoque..."
-                className="w-full min-h-[40px] pl-9 pr-3 bg-[var(--bg2)] border border-[var(--line)] text-sm rounded-[3px]"
-              />
-            </div>
-
-            <div className="border border-[var(--line)] bg-[var(--bg2)] overflow-x-auto rounded-[3px]">
-              <table className="w-full text-sm">
-                <thead>
-                  <tr className="border-b border-[var(--line)] text-xs text-[var(--mut)] text-left">
-                    <th className="py-3 px-4 font-medium">Item</th>
-                    <th className="py-3 px-4 font-medium text-right">Atual</th>
-                    <th className="py-3 px-4 font-medium text-right">Mínimo</th>
-                    <th className="py-3 px-4 font-medium">Situação</th>
-                    <th className="py-3 px-4 font-medium text-right">Reposição rápida</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-[var(--line)]">
-                  {filteredInventoryProducts.map((p) => {
-                    const isLow = p.stock <= p.minStock;
-                    return (
-                      <tr key={p.id}>
-                        <td className="py-3 px-4 font-medium">{p.name}</td>
-                        <td className="py-3 px-4 text-right font-mono-num tabular-nums">
-                          {p.stock} {p.unit}
-                        </td>
-                        <td className="py-3 px-4 text-right font-mono-num text-[var(--mut)] tabular-nums">
-                          {p.minStock} {p.unit}
-                        </td>
-                        <td className="py-3 px-4">
-                          <span className={`text-xs font-semibold ${isLow ? 'text-[var(--warn)]' : 'text-[var(--ok)]'}`}>
-                            {p.stock === 0 ? 'Esgotado' : isLow ? 'Estoque baixo' : 'Normal'}
-                          </span>
-                        </td>
-                        <td className="py-3 px-4 text-right">
-                          <div className="inline-flex items-center gap-1.5">
-                            <button
-                              type="button"
-                              onClick={() => safeRun(() => adjustStock(p, -1, 'adjustment'))}
-                              className="min-h-[34px] px-2.5 border border-[var(--line)] text-xs font-mono-num rounded-[3px]"
-                            >
-                              -1
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => safeRun(() => adjustStock(p, 10, 'restock'))}
-                              className="min-h-[34px] px-2.5 border border-[var(--acc)] text-[var(--acc)] text-xs font-mono-num font-semibold rounded-[3px]"
-                            >
-                              +10
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => safeRun(() => adjustStock(p, 25, 'restock'))}
-                              className="min-h-[34px] px-2.5 bg-[var(--acc)] text-[var(--accink)] text-xs font-mono-num font-semibold rounded-[3px]"
-                            >
-                              +25
-                            </button>
-                          </div>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-            {/* Store Settings */}
-            <form onSubmit={handleSaveStoreConfig} className="border border-[var(--line)] bg-[var(--bg2)] p-5 space-y-3 rounded-[3px]">
+      {tab === 'settings' && (
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
+          <form onSubmit={handleSaveStoreConfig} className="border border-[var(--line)] bg-[var(--bg2)] p-6 space-y-4 rounded-[3px]">
+            <div>
               <h2 className="font-display text-xl font-bold">Parâmetros da Loja</h2>
-              <label className="flex items-center gap-2 text-sm cursor-pointer">
+              <p className="text-xs text-[var(--mut)] mt-1">
+                Esses valores são aplicados em tempo real no cardápio e validados no servidor em cada pedido.
+              </p>
+            </div>
+            <label className="flex items-center gap-2 text-sm cursor-pointer">
+              <input
+                type="checkbox"
+                checked={cfgOpen}
+                onChange={(e) => setCfgOpen(e.target.checked)}
+                className="w-4 h-4 accent-[var(--acc)]"
+              />
+              <span>Loja aberta para pedidos online</span>
+            </label>
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs text-[var(--mut)] mb-1">Taxa de entrega (R$)</label>
                 <input
-                  type="checkbox"
-                  checked={cfgOpen}
-                  onChange={(e) => setCfgOpen(e.target.checked)}
-                  className="w-4 h-4 accent-[var(--acc)]"
+                  type="number"
+                  min="0"
+                  max="500"
+                  step="0.5"
+                  value={cfgFee}
+                  onChange={(e) => setCfgFee(e.target.value)}
+                  className="w-full min-h-[40px] px-3 bg-[var(--bg)] border border-[var(--line)] text-sm font-mono-num rounded-[3px]"
                 />
-                <span>Loja aberta para pedidos online</span>
-              </label>
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs text-[var(--mut)] mb-1">Taxa de entrega (R$)</label>
-                  <input
-                    type="number"
-                    min="0"
-                    max="500"
-                    step="0.5"
-                    value={cfgFee}
-                    onChange={(e) => setCfgFee(e.target.value)}
-                    className="w-full min-h-[40px] px-3 bg-[var(--bg)] border border-[var(--line)] text-sm font-mono-num rounded-[3px]"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs text-[var(--mut)] mb-1">Frete grátis acima de (R$)</label>
-                  <input
-                    type="number"
-                    min="0"
-                    max="5000"
-                    step="1"
-                    value={cfgFree}
-                    onChange={(e) => setCfgFree(e.target.value)}
-                    className="w-full min-h-[40px] px-3 bg-[var(--bg)] border border-[var(--line)] text-sm font-mono-num rounded-[3px]"
-                  />
-                </div>
               </div>
               <div>
-                <label className="block text-xs text-[var(--mut)] mb-1">Tempo estimado</label>
+                <label className="block text-xs text-[var(--mut)] mb-1">Frete grátis acima de (R$)</label>
                 <input
-                  type="text"
-                  required
-                  minLength={2}
-                  maxLength={50}
-                  value={cfgTime}
-                  onChange={(e) => setCfgTime(e.target.value)}
-                  className="w-full min-h-[40px] px-3 bg-[var(--bg)] border border-[var(--line)] text-sm rounded-[3px]"
+                  type="number"
+                  min="0"
+                  max="5000"
+                  step="1"
+                  value={cfgFree}
+                  onChange={(e) => setCfgFree(e.target.value)}
+                  className="w-full min-h-[40px] px-3 bg-[var(--bg)] border border-[var(--line)] text-sm font-mono-num rounded-[3px]"
                 />
               </div>
+            </div>
+            <div>
+              <label className="block text-xs text-[var(--mut)] mb-1">Tempo estimado</label>
+              <input
+                type="text"
+                required
+                minLength={2}
+                maxLength={50}
+                value={cfgTime}
+                onChange={(e) => setCfgTime(e.target.value)}
+                className="w-full min-h-[40px] px-3 bg-[var(--bg)] border border-[var(--line)] text-sm rounded-[3px]"
+              />
+            </div>
+            <div className="flex flex-wrap items-center gap-2.5">
               <button
                 type="submit"
                 className="min-h-[42px] px-5 bg-[var(--acc)] text-[var(--accink)] text-xs font-semibold rounded-[3px]"
               >
                 Salvar configurações
               </button>
-            </form>
-
-            {/* Inventory Logs */}
-            <div className="border border-[var(--line)] bg-[var(--bg2)] p-5 space-y-3 rounded-[3px]">
-              <h2 className="font-display text-xl font-bold">Histórico de movimentações</h2>
-              {inventoryLogs.length === 0 ? (
-                <p className="text-sm text-[var(--mut)]">Nenhuma movimentação registrada ainda.</p>
-              ) : (
-                <div className="divide-y divide-[var(--line)] max-h-64 overflow-y-auto text-xs">
-                  {inventoryLogs.slice(0, 15).map((log) => (
-                    <div key={log.id} className="py-2 flex items-center justify-between gap-2">
-                      <div>
-                        <span className="font-semibold text-[var(--ink)]">{log.productName}</span>
-                        <span className="text-[var(--mut)] ml-2">
-                          {log.reason === 'order' ? 'Venda' : log.reason === 'restock' ? 'Reposição' : 'Ajuste'}
-                        </span>
-                      </div>
-                      <div className="text-right font-mono-num tabular-nums">
-                        <span className={log.delta > 0 ? 'text-[var(--ok)]' : 'text-[var(--mut)]'}>
-                          {log.delta > 0 ? `+${log.delta}` : log.delta}
-                        </span>
-                        <span className="text-[var(--mut)] ml-2">{formatDateTime(log.createdAt)}</span>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              )}
+              <button
+                type="button"
+                onClick={() => safeRun(() => resetDefaultCatalog())}
+                className="min-h-[42px] px-4 border border-[var(--line)] text-xs font-medium text-[var(--mut)] hover:text-[var(--ink)] hover:border-[var(--ink)] rounded-[3px]"
+              >
+                Restaurar padrão
+              </button>
             </div>
+          </form>
+
+          <div className="border border-[var(--line)] bg-[var(--bg2)] p-6 space-y-4 rounded-[3px]">
+            <div>
+              <h2 className="font-display text-xl font-bold">Senha do Painel</h2>
+              <p className="text-xs text-[var(--mut)] mt-1">
+                Controle quem pode acessar este painel administrativo sem depender de um único e-mail.
+              </p>
+            </div>
+
+            {adminAuthSource === 'env' ? (
+              <div className="border border-[var(--line)] bg-[var(--bg)] p-4 rounded-[3px] text-xs text-[var(--mut)] leading-relaxed space-y-2">
+                <p className="text-[var(--ink)] font-semibold">Gerenciada por variável de ambiente</p>
+                <p>
+                  A senha atual está configurada em <span className="font-mono-num text-[var(--ink)]">ADMIN_PASSWORD</span>{' '}
+                  no servidor. Para alterá-la, atualize o valor dessa variável nas configurações do ambiente e reinicie o servidor.
+                </p>
+              </div>
+            ) : (
+              <form onSubmit={handleChangeAdminPassword} className="space-y-3">
+                <div>
+                  <label className="block text-xs text-[var(--mut)] mb-1">Senha atual</label>
+                  <input
+                    type="password"
+                    required
+                    autoComplete="current-password"
+                    value={currentPass}
+                    onChange={(e) => setCurrentPass(e.target.value)}
+                    placeholder="••••••••"
+                    className="w-full min-h-[40px] px-3 bg-[var(--bg)] border border-[var(--line)] text-sm rounded-[3px]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs text-[var(--mut)] mb-1">Nova senha (mín. 6 caracteres)</label>
+                  <input
+                    type="password"
+                    required
+                    minLength={6}
+                    autoComplete="new-password"
+                    value={newPass}
+                    onChange={(e) => setNewPass(e.target.value)}
+                    placeholder="••••••••"
+                    className="w-full min-h-[40px] px-3 bg-[var(--bg)] border border-[var(--line)] text-sm rounded-[3px]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs text-[var(--mut)] mb-1">Confirmar nova senha</label>
+                  <input
+                    type="password"
+                    required
+                    minLength={6}
+                    autoComplete="new-password"
+                    value={confirmNewPass}
+                    onChange={(e) => setConfirmNewPass(e.target.value)}
+                    placeholder="Repita a nova senha"
+                    className="w-full min-h-[40px] px-3 bg-[var(--bg)] border border-[var(--line)] text-sm rounded-[3px]"
+                  />
+                </div>
+
+                {passError && (
+                  <p role="alert" className="text-xs font-medium text-[var(--err)]">
+                    {passError}
+                  </p>
+                )}
+
+                <button
+                  type="submit"
+                  disabled={passSaving}
+                  className="min-h-[42px] px-5 border border-[var(--ink)] text-[var(--ink)] text-xs font-semibold rounded-[3px] hover:bg-[var(--bg)] disabled:opacity-50"
+                >
+                  {passSaving ? 'Atualizando...' : 'Alterar senha do painel'}
+                </button>
+              </form>
+            )}
           </div>
         </div>
       )}
 
-      {/* Printable Kitchen Ticket Modal */}
       {ticketOrder && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
           <div className="fixed inset-0 bg-black/70" onClick={() => setTicketOrder(null)} aria-hidden="true" />

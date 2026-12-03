@@ -1,6 +1,6 @@
-import React from 'react';
+import React, { Suspense } from 'react';
 import { AboutAndLocation } from './components/AboutAndLocation';
-import { AdminDashboard } from './components/AdminDashboard';
+import { AdminAccessModal } from './components/AdminAccessModal';
 import { CartDrawer } from './components/CartDrawer';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { Footer } from './components/Footer';
@@ -8,11 +8,17 @@ import { Header } from './components/Header';
 import { Hero } from './components/Hero';
 import { MenuSection } from './components/MenuSection';
 import { MobileBottomBar } from './components/MobileBottomBar';
-import { OrdersView } from './components/OrdersView';
 import { OfflineBanner } from './components/PWAInstallButton';
 import { ToastStack } from './components/ToastStack';
 import { AppProvider, useApp } from './contexts/AppContext';
 import { formatBRL } from './utils/format';
+
+const LazyOrdersView = React.lazy(() =>
+  import('./components/OrdersView').then((m) => ({ default: m.OrdersView })),
+);
+const LazyAdminDashboard = React.lazy(() =>
+  import('./components/AdminDashboard').then((m) => ({ default: m.AdminDashboard })),
+);
 
 const MainRouter: React.FC = () => {
   const { activeView, isAdmin, setIsCartOpen, cartCount, cartSubtotal } = useApp();
@@ -29,13 +35,20 @@ const MainRouter: React.FC = () => {
             <AboutAndLocation />
           </>
         )}
-        {activeView === 'orders' && <OrdersView />}
-        {activeView === 'admin' && isAdmin && <AdminDashboard />}
+        {activeView === 'orders' && (
+          <Suspense fallback={<div className="max-w-[1080px] mx-auto px-5 py-14 text-sm text-[var(--mut)]">Carregando pedidos...</div>}>
+            <LazyOrdersView />
+          </Suspense>
+        )}
+        {activeView === 'admin' && isAdmin && (
+          <Suspense fallback={<div className="max-w-[1160px] mx-auto px-5 py-14 text-sm text-[var(--mut)]">Carregando painel...</div>}>
+            <LazyAdminDashboard />
+          </Suspense>
+        )}
       </main>
 
       <Footer />
 
-      {/* Desktop Floating Cart Action (hidden on mobile because MobileBottomBar handles it) */}
       {cartCount > 0 && activeView === 'store' && (
         <button
           type="button"
@@ -51,6 +64,7 @@ const MainRouter: React.FC = () => {
 
       <MobileBottomBar />
       <CartDrawer />
+      <AdminAccessModal />
       <ToastStack />
       <OfflineBanner />
     </div>

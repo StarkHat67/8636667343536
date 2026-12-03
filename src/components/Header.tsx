@@ -1,10 +1,10 @@
 import React, { useState } from 'react';
 import { Menu, ShoppingBag, X } from 'lucide-react';
+import { STORE_INFO } from '../config/restaurant';
 import { useApp } from '../contexts/AppContext';
-import { STORE_INFO } from '../data/seedMenu';
 
 export const Header: React.FC = () => {
-  const { activeView, setActiveView, cartCount, setIsCartOpen, user, isAdmin, signIn, signOut } = useApp();
+  const { activeView, setActiveView, cartCount, setIsCartOpen, isAdmin } = useApp();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   const navigateSection = (sectionId: string) => {
@@ -30,7 +30,6 @@ export const Header: React.FC = () => {
   return (
     <header className="sticky top-0 z-30 bg-[var(--bg)]/95 backdrop-blur-md border-b border-[var(--line)]">
       <div className="max-w-[1080px] mx-auto px-5 h-16 flex items-center justify-between gap-8">
-        {/* Zone 1: Single-line Brand Wordmark */}
         <a
           href="#inicio"
           onClick={(e) => {
@@ -50,7 +49,6 @@ export const Header: React.FC = () => {
           )}
         </a>
 
-        {/* Zone 2: Concise single-line navigation links */}
         <nav aria-label="Principal" className="hidden md:flex items-center gap-7 text-sm text-[var(--mut)]">
           <a
             href="#cardapio"
@@ -86,7 +84,9 @@ export const Header: React.FC = () => {
             type="button"
             onClick={() => openView('orders')}
             className={`hover:text-[var(--ink)] transition-colors whitespace-nowrap shrink-0 ${
-              activeView === 'orders' ? 'text-[var(--ink)] font-semibold underline underline-offset-4 decoration-[var(--acc)]' : ''
+              activeView === 'orders'
+                ? 'text-[var(--ink)] font-semibold underline underline-offset-4 decoration-[var(--acc)]'
+                : ''
             }`}
           >
             Meus pedidos
@@ -96,24 +96,16 @@ export const Header: React.FC = () => {
               type="button"
               onClick={() => openView('admin')}
               className={`hover:text-[var(--ink)] transition-colors whitespace-nowrap shrink-0 ${
-                activeView === 'admin' ? 'text-[var(--acc)] font-semibold underline underline-offset-4 decoration-[var(--acc)]' : ''
+                activeView === 'admin'
+                  ? 'text-[var(--acc)] font-semibold underline underline-offset-4 decoration-[var(--acc)]'
+                  : ''
               }`}
             >
               Painel admin
             </button>
           )}
-          {!user && (
-            <button
-              type="button"
-              onClick={signIn}
-              className="hover:text-[var(--ink)] transition-colors whitespace-nowrap shrink-0"
-            >
-              Entrar
-            </button>
-          )}
         </nav>
 
-        {/* Zone 3: Single primary CTA + mobile menu toggle */}
         <div className="flex items-center gap-2 shrink-0">
           <button
             type="button"
@@ -137,7 +129,6 @@ export const Header: React.FC = () => {
         </div>
       </div>
 
-      {/* Mobile collapsible menu */}
       {mobileMenuOpen && (
         <div className="md:hidden border-t border-[var(--line)] bg-[var(--bg)] px-5 pb-4 flex flex-col">
           <button
@@ -157,14 +148,14 @@ export const Header: React.FC = () => {
           <button
             type="button"
             onClick={() => navigateSection('local')}
-            className="py-3.5 text-left text-sm border-b border-[var(--line)] min-h-[44px]"
+            className="py-3.5 text-left text-sm min-h-[44px] border-b border-[var(--line)]"
           >
             Localização
           </button>
           <button
             type="button"
             onClick={() => openView('orders')}
-            className="py-3.5 text-left text-sm border-b border-[var(--line)] min-h-[44px]"
+            className={`py-3.5 text-left text-sm min-h-[44px] ${isAdmin ? 'border-b border-[var(--line)]' : ''}`}
           >
             Meus pedidos
           </button>
@@ -172,32 +163,9 @@ export const Header: React.FC = () => {
             <button
               type="button"
               onClick={() => openView('admin')}
-              className="py-3.5 text-left text-sm font-semibold text-[var(--acc)] border-b border-[var(--line)] min-h-[44px]"
+              className="py-3.5 text-left text-sm font-semibold text-[var(--acc)] min-h-[44px]"
             >
               Painel administrativo
-            </button>
-          )}
-          {!user ? (
-            <button
-              type="button"
-              onClick={() => {
-                setMobileMenuOpen(false);
-                signIn();
-              }}
-              className="py-3.5 text-left text-sm font-semibold text-[var(--ink)] min-h-[44px]"
-            >
-              Entrar com Google
-            </button>
-          ) : (
-            <button
-              type="button"
-              onClick={() => {
-                setMobileMenuOpen(false);
-                signOut();
-              }}
-              className="py-3.5 text-left text-sm text-[var(--mut)] min-h-[44px]"
-            >
-              Sair da conta
             </button>
           )}
         </div>

@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Cookie, CupSoda, Flame, Minus, Package, Plus, Search, Utensils, X } from 'lucide-react';
+import { CATEGORIES, STORE_INFO } from '../config/restaurant';
 import { useApp } from '../contexts/AppContext';
-import { CATEGORIES } from '../data/seedMenu';
 import { CategoryId, Product } from '../types';
 import { formatBRL } from '../utils/format';
 
@@ -28,6 +28,8 @@ const ProductThumbnail: React.FC<{ product: Product; size?: 'sm' | 'lg' }> = ({ 
       <img
         src={product.img}
         alt={product.name}
+        loading={size === 'sm' ? 'lazy' : 'eager'}
+        decoding="async"
         referrerPolicy="no-referrer"
         onError={() => setImgErr(true)}
         className={`w-full h-full object-cover ${
@@ -42,7 +44,7 @@ const ProductThumbnail: React.FC<{ product: Product; size?: 'sm' | 'lg' }> = ({ 
       <CategoryIcon cat={product.cat} className={size === 'lg' ? 'w-10 h-10 text-[var(--acc)]/80' : 'w-6 h-6 text-[var(--acc)]/80'} />
       {size === 'lg' && (
         <span className="text-[11px] uppercase tracking-[0.14em] text-[var(--mut)]">
-          {CATEGORIES.find((c) => c.id === product.cat)?.label || 'Brasa & Brito'}
+          {CATEGORIES.find((c) => c.id === product.cat)?.label || STORE_INFO.name}
         </span>
       )}
     </div>
@@ -56,7 +58,7 @@ const MenuItemCard: React.FC<{
   onUpdateQty: (id: string, delta: number) => void;
   onInspect: (p: Product) => void;
 }> = ({ product, inCartQty, onAdd, onUpdateQty, onInspect }) => {
-  const unavailable = product.off || product.stock <= 0;
+  const unavailable = product.off;
 
   return (
     <article className="group grid grid-cols-[76px_1fr] sm:grid-cols-[88px_1fr] gap-4 py-5 border-b border-[var(--line)]">
@@ -127,7 +129,7 @@ const MenuItemCard: React.FC<{
               onClick={() => onAdd(product)}
               className="min-h-[38px] px-4 py-1.5 border border-[var(--acc)] text-[var(--acc)] text-xs font-semibold rounded-[3px] hover:bg-[var(--acc)] hover:text-[var(--accink)] disabled:opacity-40 disabled:cursor-not-allowed transition-colors whitespace-nowrap shrink-0"
             >
-              {unavailable ? 'Esgotado' : 'Adicionar'}
+              {unavailable ? 'Indisponível' : 'Adicionar'}
             </button>
           )}
         </div>
@@ -173,8 +175,8 @@ export const MenuSection: React.FC = () => {
   };
 
   const handleModalAdd = () => {
-    if (!inspectedProduct) return;
-    const remaining = Math.max(0, inspectedProduct.stock - (cart[inspectedProduct.id] || 0));
+    if (!inspectedProduct || inspectedProduct.off) return;
+    const remaining = Math.max(0, 50 - (cart[inspectedProduct.id] || 0));
     const count = Math.min(modalQty, remaining);
     for (let i = 0; i < count; i++) {
       addToCart(inspectedProduct);
@@ -209,7 +211,6 @@ export const MenuSection: React.FC = () => {
           </div>
         </div>
 
-        {/* Category Tabs */}
         <div
           className="flex gap-2 overflow-x-auto no-scrollbar pb-2 mb-6"
           role="group"
@@ -235,7 +236,6 @@ export const MenuSection: React.FC = () => {
           })}
         </div>
 
-        {/* 2-Column Editorial Menu Grid */}
         {filteredProducts.length === 0 ? (
           <div className="py-12 border-t border-b border-[var(--line)] text-center space-y-2">
             <p className="text-sm text-[var(--mut)]">Nenhum item encontrado para "{search}".</p>
@@ -266,7 +266,6 @@ export const MenuSection: React.FC = () => {
         )}
       </div>
 
-      {/* Product Detail Modal */}
       {inspectedProduct && (
         <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4">
           <div
@@ -304,26 +303,26 @@ export const MenuSection: React.FC = () => {
                 <p className="text-sm text-[var(--mut)] leading-relaxed mt-2">{inspectedProduct.desc}</p>
               </div>
 
-              {inspectedProduct.off || inspectedProduct.stock <= 0 ? (
+              {inspectedProduct.off ? (
                 <p className="text-xs font-medium text-[var(--err)] pt-2 border-t border-[var(--line)]">
-                  Item temporariamente esgotado ou pausado no cardápio.
+                  Item temporariamente pausado no cardápio.
                 </p>
               ) : (() => {
-                const remainingStock = Math.max(0, inspectedProduct.stock - (cart[inspectedProduct.id] || 0));
-                if (remainingStock === 0) {
+                const remainingLimit = Math.max(0, 50 - (cart[inspectedProduct.id] || 0));
+                if (remainingLimit === 0) {
                   return (
                     <p className="text-xs font-medium text-[var(--mut)] pt-2 border-t border-[var(--line)]">
-                      Quantidade máxima disponível já adicionada à sua sacola.
+                      Quantidade máxima por pedido já adicionada à sua sacola.
                     </p>
                   );
                 }
-                const safeQty = Math.min(modalQty, remainingStock);
+                const safeQty = Math.min(modalQty, remainingLimit);
                 return (
                   <div className="pt-3 border-t border-[var(--line)] flex items-center justify-between gap-3">
                     <div className="inline-flex items-center border border-[var(--line)] rounded-[3px]">
                       <button
                         type="button"
-                        onClick={() => setModalQty((q) => Math.max(1, Math.min(remainingStock, q) - 1))}
+                        onClick={() => setModalQty((q) => Math.max(1, Math.min(remainingLimit, q) - 1))}
                         aria-label="Diminuir quantidade"
                         className="w-10 h-10 flex items-center justify-center hover:bg-[var(--bg2)]"
                       >
@@ -332,7 +331,7 @@ export const MenuSection: React.FC = () => {
                       <span className="w-9 text-center text-sm font-mono-num tabular-nums">{safeQty}</span>
                       <button
                         type="button"
-                        onClick={() => setModalQty((q) => Math.min(remainingStock, q + 1))}
+                        onClick={() => setModalQty((q) => Math.min(remainingLimit, q + 1))}
                         aria-label="Aumentar quantidade"
                         className="w-10 h-10 flex items-center justify-center hover:bg-[var(--bg2)]"
                       >

@@ -17,20 +17,8 @@ export interface Product {
   img?: string;
   tag?: string;
   off: boolean;
-  stock: number;
-  minStock: number;
   unit: string;
   updatedAt?: unknown;
-}
-
-export interface InventoryLog {
-  id: string;
-  productId: string;
-  productName: string;
-  delta: number;
-  reason: 'order' | 'restock' | 'adjustment';
-  actorUid: string;
-  createdAt?: unknown;
 }
 
 export interface CartItem {
@@ -46,7 +34,7 @@ export type OrderStatus =
   | 'delivered'
   | 'cancelled';
 
-export type PaymentMethod = 'card_delivery' | 'cash' | 'credit_card' | 'pix';
+export type PaymentMethod = 'card_delivery' | 'cash';
 export type PaymentStatus = 'pending' | 'paid' | 'failed';
 
 export interface OrderLineItem {
@@ -74,7 +62,6 @@ export interface Order {
   paymentRef: string;
   status: OrderStatus;
   reviewed: boolean;
-  loyaltyPointsEarned: number;
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -93,7 +80,6 @@ export interface UserProfile {
   uid: string;
   displayName: string;
   photoURL?: string;
-  loyaltyPoints: number;
   ordersCount: number;
   role: 'customer' | 'admin';
   createdAt?: unknown;
@@ -112,6 +98,11 @@ export interface StoreConfig {
   deliveryFee: number;
   freeDeliveryThreshold: number;
   estimatedTime: string;
-  pixKey?: string;
   updatedAt?: unknown;
+}
+
+export interface GuestCustomerInfo {
+  customerName: string;
+  phone: string;
+  address: string;
 }

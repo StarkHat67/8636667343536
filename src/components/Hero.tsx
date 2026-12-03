@@ -1,15 +1,11 @@
 import React, { useState } from 'react';
+import { STORE_INFO } from '../config/restaurant';
 import { useApp } from '../contexts/AppContext';
-import { STORE_INFO } from '../data/seedMenu';
 
 export const Hero: React.FC = () => {
   const {
     theme,
     toggleTheme,
-    user,
-    userProfile,
-    signIn,
-    signOut,
     setIsCartOpen,
     pushPermission,
     enablePushNotifications,
@@ -52,30 +48,12 @@ export const Hero: React.FC = () => {
             </button>
           </div>
 
-          {/* Quiet unboxed status & quick preferences */}
           <div className="pt-2 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-[var(--mut)]">
             <span className={!storeConfig.isOpen ? 'text-[var(--warn)] font-medium' : ''}>
               {storeConfig.isOpen ? 'Aberto agora' : 'Fechado no momento'}
             </span>
             <span aria-hidden="true">·</span>
             <span>{storeConfig.estimatedTime}</span>
-            <span aria-hidden="true">·</span>
-            {user ? (
-              <>
-                <span className="text-[var(--ink)]">
-                  {user.displayName?.split(' ')[0]}
-                  {userProfile ? ` (${userProfile.loyaltyPoints} pts)` : ''}
-                </span>
-                <span aria-hidden="true">·</span>
-                <button type="button" onClick={signOut} className="hover:text-[var(--ink)] underline underline-offset-2">
-                  Sair
-                </button>
-              </>
-            ) : (
-              <button type="button" onClick={signIn} className="text-[var(--ink)] hover:text-[var(--acc)] underline underline-offset-2">
-                Entrar com Google
-              </button>
-            )}
             <span aria-hidden="true">·</span>
             <button type="button" onClick={toggleTheme} className="hover:text-[var(--ink)] underline underline-offset-2">
               {theme === 'dark' ? 'Tema claro' : 'Tema escuro'}
@@ -99,7 +77,9 @@ export const Hero: React.FC = () => {
           {!imgError ? (
             <img
               src={STORE_INFO.heroImage}
-              alt="Hambúrguer artesanal na brasa com cheddar derretido"
+              alt={STORE_INFO.heroImageAlt}
+              fetchPriority="high"
+              decoding="async"
               referrerPolicy="no-referrer"
               onError={() => setImgError(true)}
               className="w-full h-full object-cover"

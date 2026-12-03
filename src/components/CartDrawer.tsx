@@ -1,13 +1,21 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { Banknote, CreditCard, LogIn, Trash2, X } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { Banknote, Check, Copy, CreditCard, ExternalLink, MessageCircle, Trash2, X } from 'lucide-react';
 import { useApp } from '../contexts/AppContext';
+import { GuestCustomerInfo } from '../types';
 import { formatBRL } from '../utils/format';
+import { buildWhatsAppOrderMessage, buildWhatsAppOrderUrl } from '../utils/whatsapp';
+
+const GUEST_STORAGE_KEY = 'bb_guest_info';
+
+interface WhatsAppReceipt {
+  orderNumber: string;
+  url: string;
+  message: string;
+  total: number;
+}
 
 export const CartDrawer: React.FC = () => {
   const {
-    user,
-    userPrivate,
-    signIn,
     isCartOpen,
     setIsCartOpen,
     cartItems,
@@ -19,8 +27,10 @@ export const CartDrawer: React.FC = () => {
     cartTotal,
     updateCartQty,
     removeFromCart,
+    clearCart,
     placeOrder,
     storeConfig,
+    pushToast,
   } = useApp();
 
   const [customerName, setCustomerName] = useState('');
@@ -32,30 +42,23 @@ export const CartDrawer: React.FC = () => {
 
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [whatsAppReceipt, setWhatsAppReceipt] = useState<WhatsAppReceipt | null>(null);
+  const [copiedReceipt, setCopiedReceipt] = useState(false);
 
-  const prefilledUidRef = useRef<string | null>(null);
-  const prefilledPrivateRef = useRef(false);
-
+  // Prefill from localStorage
   useEffect(() => {
-    if (!user) {
-      prefilledUidRef.current = null;
-      prefilledPrivateRef.current = false;
-      return;
-    }
-    if (prefilledUidRef.current !== user.uid && user.displayName) {
-      setCustomerName((prev) => prev || user.displayName || '');
-      prefilledUidRef.current = user.uid;
-    }
-    if (!prefilledPrivateRef.current && userPrivate) {
-      if (userPrivate.defaultAddress) {
-        setAddress((prev) => prev || userPrivate.defaultAddress || '');
+    try {
+      const saved = localStorage.getItem(GUEST_STORAGE_KEY);
+      if (saved) {
+        const parsed = JSON.parse(saved) as Partial<GuestCustomerInfo>;
+        if (parsed.customerName) setCustomerName((prev) => prev || parsed.customerName || '');
+        if (parsed.phone) setPhone((prev) => prev || parsed.phone || '');
+        if (parsed.address) setAddress((prev) => prev || parsed.address || '');
       }
-      if (userPrivate.phone) {
-        setPhone((prev) => prev || userPrivate.phone || '');
-      }
-      prefilledPrivateRef.current = true;
+    } catch {
+      // Ignore malformed cache
     }
-  }, [user, userPrivate]);
+  }, []);
 
   useEffect(() => {
     if (isCartOpen) {
@@ -80,58 +83,113 @@ export const CartDrawer: React.FC = () => {
   const remainingForFree = Math.max(0, freeThreshold - cartSubtotal);
   const freeProgressPct = freeThreshold > 0 ? Math.min(100, Math.round((cartSubtotal / freeThreshold) * 100)) : 0;
 
+  const persistGuestInfo = () => {
+    try {
+      const info: GuestCustomerInfo = {
+        customerName: customerName.trim(),
+        phone: phone.trim(),
+        address: address.trim(),
+      };
+      localStorage.setItem(GUEST_STORAGE_KEY, JSON.stringify(info));
+    } catch {
+      // Ignore storage quota errors
+    }
+  };
+
+  const buildPaymentLabel = () => {
+    if (payMethod === 'card_delivery') {
+      return deliveryMode === 'entrega' ? 'Maquininha na entrega' : 'Maquininha no balcão';
+    }
+    return cashChangeFor.trim()
+      ? `Dinheiro (troco p/ ${cashChangeFor.trim()})`
+      : 'Dinheiro sem troco';
+  };
+
   const handlePlaceOrder = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
 
+    if (!storeConfig.isOpen) {
+      setErrorMsg('A loja está fechada para novos pedidos no momento.');
+      return;
+    }
     if (!customerName.trim()) {
       setErrorMsg('Informe seu nome para identificar o pedido.');
       return;
     }
+    if (phone.replace(/\D/g, '').length < 8) {
+      setErrorMsg('Informe seu telefone ou WhatsApp com DDD para contato.');
+      return;
+    }
     if (deliveryMode === 'entrega' && !address.trim()) {
-      setErrorMsg('Informe o endereço de entrega.');
+      setErrorMsg('Informe o endereço completo para entrega.');
       return;
     }
 
-    const paymentLabel =
-      payMethod === 'card_delivery'
-        ? deliveryMode === 'entrega'
-          ? 'Maquininha na entrega'
-          : 'Maquininha no balcão'
-        : cashChangeFor.trim()
-          ? `Dinheiro (troco p/ ${cashChangeFor.trim()})`
-          : 'Dinheiro sem troco';
-
+    persistGuestInfo();
     setSubmitting(true);
+
     try {
-      await placeOrder({
-        customerName,
-        phone,
+      const savedOrder = await placeOrder({
+        customerName: customerName.trim(),
+        phone: phone.trim(),
         mode: deliveryMode,
-        address,
-        note,
+        address: deliveryMode === 'entrega' ? address.trim() : '',
+        note: note.trim(),
         paymentMethod: payMethod,
         paymentStatus: 'pending',
-        paymentRef: paymentLabel,
+        paymentRef: buildPaymentLabel(),
       });
 
-      setNote('');
-      setCashChangeFor('');
+      const payload = {
+        orderNumber: savedOrder.orderNumber,
+        customerName: savedOrder.customerName,
+        phone: phone.trim(),
+        mode: savedOrder.mode,
+        address: savedOrder.address,
+        note: note.trim(),
+        paymentMethod: savedOrder.paymentMethod,
+        paymentRef: savedOrder.paymentRef,
+        items: savedOrder.items,
+        subtotal: savedOrder.subtotal,
+        deliveryFee: savedOrder.deliveryFee,
+        total: savedOrder.total,
+      };
+
+      const url = buildWhatsAppOrderUrl(payload);
+      const message = buildWhatsAppOrderMessage(payload);
+      setWhatsAppReceipt({
+        orderNumber: savedOrder.orderNumber,
+        url,
+        message,
+        total: savedOrder.total,
+      });
+      setCopiedReceipt(false);
+      pushToast(`Pedido ${savedOrder.orderNumber} pronto`, 'Toque em "Abrir WhatsApp agora" para enviar à cozinha.', 'ok');
     } catch (err) {
-      const raw = err instanceof Error ? err.message : '';
-      let friendly = raw || 'Não foi possível enviar o pedido.';
-      try {
-        const parsed = JSON.parse(raw);
-        if (parsed?.error) {
-          friendly = 'Não foi possível concluir o pedido no momento. Verifique os itens e tente novamente.';
-        }
-      } catch {
-        // plain error message
-      }
-      setErrorMsg(friendly);
+      setErrorMsg(err instanceof Error ? err.message : 'Não foi possível gerar o pedido.');
     } finally {
       setSubmitting(false);
     }
+  };
+
+  const handleCopyReceipt = async () => {
+    if (!whatsAppReceipt) return;
+    try {
+      await navigator.clipboard.writeText(whatsAppReceipt.message);
+      setCopiedReceipt(true);
+      pushToast('Resumo copiado', 'Texto do pedido copiado para a área de transferência.', 'ok');
+    } catch {
+      pushToast('Não foi possível copiar', 'Use o botão Abrir WhatsApp abaixo.', 'warn');
+    }
+  };
+
+  const finishWhatsAppReceipt = () => {
+    clearCart();
+    setNote('');
+    setCashChangeFor('');
+    setWhatsAppReceipt(null);
+    setIsCartOpen(false);
   };
 
   if (!isCartOpen) return null;
@@ -150,7 +208,6 @@ export const CartDrawer: React.FC = () => {
         aria-label="Seu pedido"
         className="relative z-10 w-full max-w-[440px] h-full bg-[var(--bg)] border-l border-[var(--line)] flex flex-col animate-slide-right"
       >
-        {/* Drawer Header */}
         <div className="px-5 py-4 border-b border-[var(--line)] flex items-center justify-between">
           <div>
             <h2 className="font-display text-2xl font-bold">Seu pedido</h2>
@@ -168,7 +225,6 @@ export const CartDrawer: React.FC = () => {
           </button>
         </div>
 
-        {/* Slim Free Delivery Progress */}
         {cartItems.length > 0 && deliveryMode === 'entrega' && freeThreshold > 0 && (
           <div className="px-5 py-2.5 border-b border-[var(--line)] bg-[var(--bg2)] space-y-1.5">
             <p className="text-xs text-[var(--mut)] tabular-nums">
@@ -189,7 +245,6 @@ export const CartDrawer: React.FC = () => {
           </div>
         )}
 
-        {/* Drawer Body */}
         <div className="flex-1 overflow-y-auto px-5 py-4 space-y-5">
           {cartItems.length === 0 ? (
             <div className="py-12 text-center space-y-3">
@@ -204,9 +259,74 @@ export const CartDrawer: React.FC = () => {
                 Explorar cardápio
               </button>
             </div>
+          ) : whatsAppReceipt ? (
+            <div className="border border-[var(--line)] bg-[var(--bg2)] p-5 space-y-4 rounded-[3px]">
+              <div className="space-y-1">
+                <span className="text-xs font-semibold uppercase tracking-wider text-[var(--ok)]">
+                  Pedido {whatsAppReceipt.orderNumber} pronto
+                </span>
+                <h3 className="font-display text-2xl font-bold">
+                  Enviar pelo WhatsApp · {formatBRL(whatsAppReceipt.total)}
+                </h3>
+                <p className="text-xs text-[var(--mut)] leading-relaxed">
+                  Toque no botão abaixo para abrir o WhatsApp com todos os itens, endereço e forma de pagamento preenchidos.
+                </p>
+              </div>
+
+              <pre className="whitespace-pre-wrap text-xs font-mono-num bg-[var(--bg)] border border-[var(--line)] p-3.5 rounded-[3px] text-[var(--ink)] max-h-56 overflow-y-auto">
+                {whatsAppReceipt.message}
+              </pre>
+
+              <div className="space-y-2.5">
+                <a
+                  href={whatsAppReceipt.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="w-full min-h-[46px] px-4 bg-[var(--acc)] text-[var(--accink)] text-sm font-semibold rounded-[3px] inline-flex items-center justify-center gap-2 hover:opacity-95"
+                >
+                  <MessageCircle className="w-4 h-4" aria-hidden="true" />
+                  <span>Abrir WhatsApp agora</span>
+                  <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
+                </a>
+
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={handleCopyReceipt}
+                    className="min-h-[40px] px-3 border border-[var(--line)] text-xs font-medium rounded-[3px] inline-flex items-center justify-center gap-1.5 hover:border-[var(--acc)]"
+                  >
+                    {copiedReceipt ? (
+                      <>
+                        <Check className="w-3.5 h-3.5 text-[var(--ok)]" aria-hidden="true" />
+                        <span>Copiado</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>Copiar resumo</span>
+                      </>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setWhatsAppReceipt(null)}
+                    className="min-h-[40px] px-3 border border-[var(--line)] text-xs font-medium rounded-[3px] hover:border-[var(--ink)]"
+                  >
+                    Editar pedido
+                  </button>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={finishWhatsAppReceipt}
+                  className="w-full min-h-[38px] text-xs text-[var(--mut)] hover:text-[var(--ink)] underline underline-offset-2"
+                >
+                  Já enviei — limpar sacola
+                </button>
+              </div>
+            </div>
           ) : (
             <form id="checkout-form" onSubmit={handlePlaceOrder} className="space-y-5">
-              {/* Cart items list */}
               <div className="divide-y divide-[var(--line)] border-b border-[var(--line)]">
                 {cartItems.map(({ product, quantity }) => (
                   <div key={product.id} className="py-3.5 space-y-2.5">
@@ -249,7 +369,6 @@ export const CartDrawer: React.FC = () => {
                 ))}
               </div>
 
-              {/* Delivery Mode */}
               <div className="space-y-2.5">
                 <span className="block text-xs font-semibold uppercase tracking-wider text-[var(--mut)]">
                   Modalidade
@@ -282,14 +401,13 @@ export const CartDrawer: React.FC = () => {
                 </div>
               </div>
 
-              {/* Customer Details */}
               <div className="space-y-2.5">
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                   <input
                     type="text"
                     value={customerName}
                     onChange={(e) => setCustomerName(e.target.value)}
-                    placeholder="Seu nome"
+                    placeholder="Seu nome *"
                     autoComplete="name"
                     className="w-full min-h-[42px] px-3 py-2 bg-[var(--bg2)] border border-[var(--line)] text-sm text-[var(--ink)] placeholder:text-[var(--mut)] rounded-[3px]"
                   />
@@ -297,7 +415,7 @@ export const CartDrawer: React.FC = () => {
                     type="tel"
                     value={phone}
                     onChange={(e) => setPhone(e.target.value)}
-                    placeholder="WhatsApp (opcional)"
+                    placeholder="WhatsApp com DDD *"
                     autoComplete="tel"
                     className="w-full min-h-[42px] px-3 py-2 bg-[var(--bg2)] border border-[var(--line)] text-sm text-[var(--ink)] placeholder:text-[var(--mut)] rounded-[3px]"
                   />
@@ -307,7 +425,7 @@ export const CartDrawer: React.FC = () => {
                     type="text"
                     value={address}
                     onChange={(e) => setAddress(e.target.value)}
-                    placeholder="Endereço de entrega (Rua, nº, bairro)"
+                    placeholder="Endereço de entrega (Rua, nº, bairro) *"
                     autoComplete="street-address"
                     className="w-full min-h-[42px] px-3 py-2 bg-[var(--bg2)] border border-[var(--line)] text-sm text-[var(--ink)] placeholder:text-[var(--mut)] rounded-[3px]"
                   />
@@ -321,7 +439,6 @@ export const CartDrawer: React.FC = () => {
                 />
               </div>
 
-              {/* Pay on Delivery / Pickup */}
               <div className="space-y-3 pt-2 border-t border-[var(--line)]">
                 <span className="block text-xs font-semibold uppercase tracking-wider text-[var(--mut)]">
                   Pagamento {deliveryMode === 'entrega' ? 'na entrega' : 'no balcão'}
@@ -369,50 +486,32 @@ export const CartDrawer: React.FC = () => {
                   />
                 )}
 
-                <p className="text-xs text-[var(--mut)]">
-                  Após enviar, você pode acompanhar o preparo ao vivo ou enviar o resumo no WhatsApp na aba Pedidos.
-                </p>
-
                 {errorMsg && (
                   <p role="alert" className="text-xs font-medium text-[var(--err)]">
                     {errorMsg}
                   </p>
                 )}
 
-                {!user ? (
-                  <div className="border border-[var(--line)] bg-[var(--bg2)] p-4 space-y-3 rounded-[3px]">
-                    <p className="text-xs text-[var(--mut)] leading-relaxed">
-                      Entre com sua conta Google para enviar o pedido, acompanhar o preparo ao vivo e somar Pontos Brasa.
-                    </p>
-                    <button
-                      type="button"
-                      onClick={signIn}
-                      className="w-full min-h-[44px] bg-[var(--ink)] text-[var(--bg)] text-sm font-semibold inline-flex items-center justify-center gap-2 rounded-[3px]"
-                    >
-                      <LogIn className="w-4 h-4" aria-hidden="true" />
-                      <span>Entrar com Google</span>
-                    </button>
-                  </div>
-                ) : (
-                  <button
-                    type="submit"
-                    disabled={submitting || !storeConfig.isOpen}
-                    className="w-full min-h-[46px] bg-[var(--acc)] text-[var(--accink)] text-sm font-semibold rounded-[3px] disabled:opacity-50"
-                  >
+                <button
+                  type="submit"
+                  disabled={submitting || !storeConfig.isOpen}
+                  className="w-full min-h-[46px] bg-[var(--acc)] text-[var(--accink)] text-sm font-semibold inline-flex items-center justify-center gap-2 rounded-[3px] disabled:opacity-50"
+                >
+                  <MessageCircle className="w-4 h-4" aria-hidden="true" />
+                  <span>
                     {submitting
-                      ? 'Enviando pedido...'
+                      ? 'Gerando pedido...'
                       : !storeConfig.isOpen
                         ? 'Loja fechada no momento'
-                        : `Enviar pedido · ${formatBRL(cartTotal)}`}
-                  </button>
-                )}
+                        : `Pedir pelo WhatsApp · ${formatBRL(cartTotal)}`}
+                  </span>
+                </button>
               </div>
             </form>
           )}
         </div>
 
-        {/* Drawer Totals Footer */}
-        {cartItems.length > 0 && (
+        {cartItems.length > 0 && !whatsAppReceipt && (
           <div className="px-5 py-4 border-t border-[var(--line)] bg-[var(--bg)] space-y-1.5 text-sm">
             <div className="flex justify-between text-[var(--mut)]">
               <span>Subtotal</span>

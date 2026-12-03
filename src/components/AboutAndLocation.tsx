@@ -1,7 +1,7 @@
 import React from 'react';
 import { Star } from 'lucide-react';
+import { STORE_INFO } from '../config/restaurant';
 import { useApp } from '../contexts/AppContext';
-import { STORE_INFO } from '../data/seedMenu';
 import { formatBRL, formatDateTime } from '../utils/format';
 
 export const AboutAndLocation: React.FC = () => {
@@ -12,7 +12,6 @@ export const AboutAndLocation: React.FC = () => {
 
   return (
     <>
-      {/* Sobre nós */}
       <section id="sobre" className="border-t border-[var(--line)] py-14">
         <div className="max-w-[1080px] mx-auto px-5 grid grid-cols-1 md:grid-cols-2 gap-10">
           <div>
@@ -33,7 +32,6 @@ export const AboutAndLocation: React.FC = () => {
         </div>
       </section>
 
-      {/* Avaliações Pós-Venda */}
       {reviews.length > 0 && (
         <section className="border-t border-[var(--line)] py-14">
           <div className="max-w-[1080px] mx-auto px-5">
@@ -80,7 +78,6 @@ export const AboutAndLocation: React.FC = () => {
         </section>
       )}
 
-      {/* Localização & Atendimento */}
       <section id="local" className="border-t border-[var(--line)] py-14">
         <div className="max-w-[1080px] mx-auto px-5 grid grid-cols-1 md:grid-cols-2 gap-10">
           <div>
