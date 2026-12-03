@@ -1,0 +1,6 @@
+{
+  "name": "Brasa & Brito – Hamburgueria Artesanal",
+  "description": "Sistema completo para lanchonetes com cardápio digital, pedidos em tempo real, controle de estoque, pagamento na entrega ou retirada e painel administrativo.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
