@@ -1,4 +1,5 @@
 import React, { Suspense } from 'react';
+import { MotionConfig } from 'motion/react';
 import { AboutAndLocation } from './components/AboutAndLocation';
 import { AdminAccessModal } from './components/AdminAccessModal';
 import { CartDrawer } from './components/CartDrawer';
@@ -9,6 +10,7 @@ import { Hero } from './components/Hero';
 import { MenuSection } from './components/MenuSection';
 import { MobileBottomBar } from './components/MobileBottomBar';
 import { OfflineBanner } from './components/PWAInstallButton';
+import { SignatureSpotlight } from './components/SignatureSpotlight';
 import { ToastStack } from './components/ToastStack';
 import { AppProvider, useApp } from './contexts/AppContext';
 import { formatBRL } from './utils/format';
@@ -31,17 +33,18 @@ const MainRouter: React.FC = () => {
         {activeView === 'store' && (
           <>
             <Hero />
+            <SignatureSpotlight />
             <MenuSection />
             <AboutAndLocation />
           </>
         )}
         {activeView === 'orders' && (
-          <Suspense fallback={<div className="max-w-[1080px] mx-auto px-5 py-14 text-sm text-[var(--mut)]">Carregando pedidos...</div>}>
+          <Suspense fallback={<div className="max-w-[1200px] mx-auto px-5 py-14 text-sm text-[var(--mut)]">Carregando pedidos...</div>}>
             <LazyOrdersView />
           </Suspense>
         )}
         {activeView === 'admin' && isAdmin && (
-          <Suspense fallback={<div className="max-w-[1160px] mx-auto px-5 py-14 text-sm text-[var(--mut)]">Carregando painel...</div>}>
+          <Suspense fallback={<div className="max-w-[1200px] mx-auto px-5 py-14 text-sm text-[var(--mut)]">Carregando painel...</div>}>
             <LazyAdminDashboard />
           </Suspense>
         )}
@@ -54,7 +57,7 @@ const MainRouter: React.FC = () => {
           type="button"
           onClick={() => setIsCartOpen(true)}
           aria-label="Abrir sacola de pedido"
-          className="hidden md:inline-flex items-center gap-2.5 fixed right-6 bottom-6 z-30 min-h-[46px] px-5 py-3 bg-[var(--acc)] text-[var(--accink)] text-sm font-bold shadow-xl rounded-[3px] hover:opacity-95 transition-opacity tabular-nums"
+          className="hidden md:inline-flex items-center gap-2.5 fixed right-6 bottom-6 z-30 min-h-[46px] px-5 py-3 bg-[var(--acc)] text-[var(--accink)] text-sm font-bold shadow-xl rounded-full hover:brightness-110 active:scale-[0.98] transition-all tabular-nums"
         >
           <span>Sacola ({cartCount})</span>
           <span aria-hidden="true">·</span>
@@ -74,9 +77,11 @@ const MainRouter: React.FC = () => {
 export default function App() {
   return (
     <ErrorBoundary>
-      <AppProvider>
-        <MainRouter />
-      </AppProvider>
+      <MotionConfig reducedMotion="user">
+        <AppProvider>
+          <MainRouter />
+        </AppProvider>
+      </MotionConfig>
     </ErrorBoundary>
   );
 }

@@ -9,9 +9,9 @@ export const Footer: React.FC = () => {
 
   return (
     <footer className="border-t border-[var(--line)] py-10 pb-24 md:pb-12 text-sm text-[var(--mut)]">
-      <div className="max-w-[1080px] mx-auto px-5 flex flex-wrap justify-between gap-8">
+      <div className="max-w-[1200px] mx-auto px-4 sm:px-6 flex flex-wrap justify-between gap-8">
         <div>
-          <div className="font-display text-xl font-bold text-[var(--ink)]">
+          <div className="font-display text-2xl font-extrabold uppercase tracking-tight text-[var(--ink)]">
             {accentIdx >= 0 ? (
               <>
                 {STORE_INFO.name.slice(0, accentIdx)}

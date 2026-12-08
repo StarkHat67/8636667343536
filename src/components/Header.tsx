@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
-import { Menu, ShoppingBag, X } from 'lucide-react';
+import { Flame, Menu, ShoppingBag, X } from 'lucide-react';
+import { AnimatePresence, motion } from 'motion/react';
 import { STORE_INFO } from '../config/restaurant';
 import { useApp } from '../contexts/AppContext';
 
@@ -28,28 +29,41 @@ export const Header: React.FC = () => {
   const accentIdx = STORE_INFO.name.indexOf(STORE_INFO.nameAccent);
 
   return (
-    <header className="sticky top-0 z-30 bg-[var(--bg)]/95 backdrop-blur-md border-b border-[var(--line)]">
-      <div className="max-w-[1080px] mx-auto px-5 h-16 flex items-center justify-between gap-8">
+    <header className="sticky top-0 z-30 bg-[var(--bg)]/90 backdrop-blur-md border-b border-[var(--line)]">
+      <div className="max-w-[1200px] mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-8">
         <a
           href="#inicio"
           onClick={(e) => {
             e.preventDefault();
             openView('store');
           }}
-          className="font-display text-xl font-bold tracking-tight whitespace-nowrap shrink-0"
+          className="inline-flex items-center gap-2 font-display text-2xl font-extrabold uppercase tracking-tight whitespace-nowrap shrink-0"
         >
-          {accentIdx >= 0 ? (
-            <>
-              {STORE_INFO.name.slice(0, accentIdx)}
-              <span className="text-[var(--acc)]">{STORE_INFO.nameAccent}</span>
-              {STORE_INFO.name.slice(accentIdx + 1)}
-            </>
-          ) : (
-            STORE_INFO.name
-          )}
+          <Flame className="w-5 h-5 text-[var(--acc)] shrink-0" aria-hidden="true" />
+          <span>
+            {accentIdx >= 0 ? (
+              <>
+                {STORE_INFO.name.slice(0, accentIdx)}
+                <span className="text-[var(--acc)]">{STORE_INFO.nameAccent}</span>
+                {STORE_INFO.name.slice(accentIdx + 1)}
+              </>
+            ) : (
+              STORE_INFO.name
+            )}
+          </span>
         </a>
 
-        <nav aria-label="Principal" className="hidden md:flex items-center gap-7 text-sm text-[var(--mut)]">
+        <nav aria-label="Principal" className="hidden md:flex items-center gap-7 text-sm font-medium text-[var(--mut)]">
+          <a
+            href="#destaque"
+            onClick={(e) => {
+              e.preventDefault();
+              navigateSection('destaque');
+            }}
+            className="hover:text-[var(--ink)] transition-colors whitespace-nowrap shrink-0"
+          >
+            Destaque
+          </a>
           <a
             href="#cardapio"
             onClick={(e) => {
@@ -68,17 +82,7 @@ export const Header: React.FC = () => {
             }}
             className="hover:text-[var(--ink)] transition-colors whitespace-nowrap shrink-0"
           >
-            Sobre nós
-          </a>
-          <a
-            href="#local"
-            onClick={(e) => {
-              e.preventDefault();
-              navigateSection('local');
-            }}
-            className="hover:text-[var(--ink)] transition-colors whitespace-nowrap shrink-0"
-          >
-            Localização
+            História
           </a>
           <button
             type="button"
@@ -110,9 +114,9 @@ export const Header: React.FC = () => {
           <button
             type="button"
             onClick={() => setIsCartOpen(true)}
-            className="hidden md:inline-flex items-center gap-2 min-h-[42px] px-5 py-2 bg-[var(--acc)] text-[var(--accink)] text-sm font-semibold rounded-[3px] hover:opacity-95 transition-opacity whitespace-nowrap shrink-0"
+            className="hidden md:inline-flex items-center gap-2 min-h-[40px] px-5 py-2 bg-[var(--acc)] text-[var(--accink)] text-xs font-bold rounded-full hover:brightness-110 active:scale-[0.98] transition-all whitespace-nowrap shrink-0"
           >
-            <ShoppingBag className="w-4 h-4" aria-hidden="true" />
+            <ShoppingBag className="w-3.5 h-3.5" aria-hidden="true" />
             <span>Fazer pedido</span>
             {cartCount > 0 && <span className="font-mono-num">({cartCount})</span>}
           </button>
@@ -129,47 +133,62 @@ export const Header: React.FC = () => {
         </div>
       </div>
 
-      {mobileMenuOpen && (
-        <div className="md:hidden border-t border-[var(--line)] bg-[var(--bg)] px-5 pb-4 flex flex-col">
-          <button
-            type="button"
-            onClick={() => navigateSection('cardapio')}
-            className="py-3.5 text-left text-sm border-b border-[var(--line)] min-h-[44px]"
+      <AnimatePresence>
+        {mobileMenuOpen && (
+          <motion.div
+            initial={{ opacity: 0, y: -8 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -8 }}
+            transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
+            className="md:hidden border-t border-[var(--line)] bg-[var(--bg)] px-5 pb-4 flex flex-col"
           >
-            Cardápio
-          </button>
-          <button
-            type="button"
-            onClick={() => navigateSection('sobre')}
-            className="py-3.5 text-left text-sm border-b border-[var(--line)] min-h-[44px]"
-          >
-            Sobre nós
-          </button>
-          <button
-            type="button"
-            onClick={() => navigateSection('local')}
-            className="py-3.5 text-left text-sm min-h-[44px] border-b border-[var(--line)]"
-          >
-            Localização
-          </button>
-          <button
-            type="button"
-            onClick={() => openView('orders')}
-            className={`py-3.5 text-left text-sm min-h-[44px] ${isAdmin ? 'border-b border-[var(--line)]' : ''}`}
-          >
-            Meus pedidos
-          </button>
-          {isAdmin && (
             <button
               type="button"
-              onClick={() => openView('admin')}
-              className="py-3.5 text-left text-sm font-semibold text-[var(--acc)] min-h-[44px]"
+              onClick={() => navigateSection('destaque')}
+              className="py-3.5 text-left text-sm border-b border-[var(--line)] min-h-[44px]"
             >
-              Painel administrativo
+              Destaque
             </button>
-          )}
-        </div>
-      )}
+            <button
+              type="button"
+              onClick={() => navigateSection('cardapio')}
+              className="py-3.5 text-left text-sm border-b border-[var(--line)] min-h-[44px]"
+            >
+              Cardápio
+            </button>
+            <button
+              type="button"
+              onClick={() => navigateSection('sobre')}
+              className="py-3.5 text-left text-sm border-b border-[var(--line)] min-h-[44px]"
+            >
+              História
+            </button>
+            <button
+              type="button"
+              onClick={() => navigateSection('local')}
+              className="py-3.5 text-left text-sm border-b border-[var(--line)] min-h-[44px]"
+            >
+              Atendimento
+            </button>
+            <button
+              type="button"
+              onClick={() => openView('orders')}
+              className={`py-3.5 text-left text-sm min-h-[44px] ${isAdmin ? 'border-b border-[var(--line)]' : ''}`}
+            >
+              Meus pedidos
+            </button>
+            {isAdmin && (
+              <button
+                type="button"
+                onClick={() => openView('admin')}
+                className="py-3.5 text-left text-sm font-semibold text-[var(--acc)] min-h-[44px]"
+              >
+                Painel administrativo
+              </button>
+            )}
+          </motion.div>
+        )}
+      </AnimatePresence>
     </header>
   );
 };

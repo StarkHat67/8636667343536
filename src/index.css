@@ -2,26 +2,26 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 :root {
-  --bg: #f6efe1;
-  --bg2: #ece2cf;
-  --ink: #1d1815;
-  --mut: #6b5f4e;
-  --line: #d8cbb3;
-  --acc: #d2541c;
-  --accink: #ffffff;
+  --bg: #faf6f0;
+  --bg2: #f1eae0;
+  --ink: #14110f;
+  --mut: #6b5f52;
+  --line: #dfd5c6;
+  --acc: #ff6a00;
+  --accink: #0a0908;
   --ok: #15803d;
   --warn: #b45309;
   --err: #b91c1c;
 }
 
 :root.dark {
-  --bg: #14110f;
-  --bg2: #1d1815;
-  --ink: #f3ead9;
-  --mut: #a89b86;
-  --line: #33291f;
-  --acc: #d2541c;
-  --accink: #ffffff;
+  --bg: #0a0908;
+  --bg2: #141210;
+  --ink: #f7f3ec;
+  --mut: #9f968c;
+  --line: #27221d;
+  --acc: #ff6a00;
+  --accink: #0a0908;
   --ok: #4ade80;
   --warn: #fbbf24;
   --err: #f87171;
@@ -55,7 +55,7 @@
   }
 
   .font-display {
-    font-family: "Fraunces", Georgia, "Times New Roman", serif;
+    font-family: "Barlow Condensed", "Plus Jakarta Sans", sans-serif;
   }
 
   .font-mono-num {
@@ -90,12 +90,27 @@
   }
 }
 
+@keyframes emberDrift {
+  0%, 100% {
+    transform: translateY(0) scale(1);
+    opacity: 0.45;
+  }
+  50% {
+    transform: translateY(-6px) scale(1.03);
+    opacity: 0.72;
+  }
+}
+
 .animate-fade-slide {
   animation: fadeInSlide 180ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 .animate-slide-right {
   animation: slideInRight 200ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.animate-ember-glow {
+  animation: emberDrift 5s ease-in-out infinite;
 }
 
 .no-scrollbar::-webkit-scrollbar {

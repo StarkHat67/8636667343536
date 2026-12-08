@@ -306,20 +306,31 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     [adminToken, pushToast],
   );
 
-  // Initial load + periodic polling while tab is visible
+  const hasActiveOrder = useMemo(
+    () => orders.some((o) => o.status !== 'delivered' && o.status !== 'cancelled'),
+    [orders],
+  );
+
+  // Initial load when view/session mounts
   useEffect(() => {
     void fetchStoreData();
     void fetchOrders();
+  }, [fetchStoreData, fetchOrders]);
 
+  // Adaptive polling while tab is visible (20s for kitchen/active orders, 60s for idle browsing)
+  useEffect(() => {
+    const pollMs = adminToken || hasActiveOrder ? 20000 : 60000;
     const interval = window.setInterval(() => {
       if (document.visibilityState === 'visible') {
         void fetchStoreData();
-        void fetchOrders();
+        if (adminToken || hasActiveOrder) {
+          void fetchOrders();
+        }
       }
-    }, 20000);
+    }, pollMs);
 
     return () => window.clearInterval(interval);
-  }, [fetchStoreData, fetchOrders]);
+  }, [adminToken, hasActiveOrder, fetchStoreData, fetchOrders]);
 
   const refreshAdminStatus = useCallback(async () => {
     try {

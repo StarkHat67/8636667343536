@@ -21,6 +21,7 @@ interface Env {
   DB?: D1Database;
   ADMIN_PASSWORD?: string;
   ADMIN_SESSION_SECRET?: string;
+  STORE_ID?: string;
 }
 
 interface EventContext {
@@ -57,6 +58,28 @@ function jsonResponse(data: unknown, status = 200): Response {
       'Cache-Control': 'no-store',
     },
   });
+}
+
+function resolveStoreId(request: Request, env: Env): string {
+  const configured = (env.STORE_ID || '').trim().toLowerCase().replace(/[^a-z0-9._-]/g, '-').slice(0, 80);
+  if (configured) return configured;
+
+  try {
+    const hostname = new URL(request.url).hostname.toLowerCase();
+    if (!hostname || hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '0.0.0.0') {
+      return 'default';
+    }
+    if (hostname.endsWith('.pages.dev')) {
+      const parts = hostname.split('.');
+      if (parts.length > 3) {
+        return parts.slice(-3).join('.').slice(0, 80);
+      }
+      return hostname.slice(0, 80);
+    }
+    return hostname.replace(/^www\./, '').slice(0, 80) || 'default';
+  } catch {
+    return 'default';
+  }
 }
 
 function toBase64Url(bytes: Uint8Array): string {
@@ -146,12 +169,13 @@ async function signHmac(payloadB64: string, secret: string): Promise<string> {
 
 const ADMIN_SESSION_TTL_MS = 12 * 60 * 60 * 1000;
 
-async function issueAdminToken(secret: string): Promise<string> {
+async function issueAdminToken(secret: string, storeId: string): Promise<string> {
   const now = Date.now();
   const payload = toBase64Url(
     new TextEncoder().encode(
       JSON.stringify({
         role: 'admin',
+        storeId,
         iat: now,
         exp: now + ADMIN_SESSION_TTL_MS,
       }),
@@ -161,7 +185,7 @@ async function issueAdminToken(secret: string): Promise<string> {
   return `${payload}.${sig}`;
 }
 
-async function verifyAdminToken(token: string, secret: string): Promise<boolean> {
+async function verifyAdminToken(token: string, secret: string, storeId: string): Promise<boolean> {
   const parts = token.split('.');
   if (parts.length !== 2) return false;
   const [payloadB64, sigB64] = parts;
@@ -172,56 +196,79 @@ async function verifyAdminToken(token: string, secret: string): Promise<boolean>
   try {
     const decoded = JSON.parse(new TextDecoder().decode(fromBase64Url(payloadB64))) as {
       role?: string;
+      storeId?: string;
       exp?: number;
     };
-    return decoded.role === 'admin' && typeof decoded.exp === 'number' && decoded.exp > Date.now();
+    return (
+      decoded.role === 'admin' &&
+      decoded.storeId === storeId &&
+      typeof decoded.exp === 'number' &&
+      decoded.exp > Date.now()
+    );
   } catch {
     return false;
   }
 }
 
-// Per-isolate rate limiter
+// Per-isolate rate limiter scoped by store + IP
 const authAttempts = new Map<string, { count: number; resetAt: number }>();
 const AUTH_WINDOW_MS = 15 * 60 * 1000;
 const AUTH_MAX_ATTEMPTS = 8;
 
-function getClientIp(request: Request): string {
-  return (
+function getClientKey(request: Request, storeId: string): string {
+  const ip =
     request.headers.get('CF-Connecting-IP') ||
     request.headers.get('X-Forwarded-For')?.split(',')[0]?.trim() ||
-    'unknown'
-  );
+    'unknown';
+  return `${storeId}:${ip}`;
 }
 
-function checkRateLimit(ip: string): boolean {
+function checkRateLimit(key: string): boolean {
   const now = Date.now();
-  const entry = authAttempts.get(ip);
+  const entry = authAttempts.get(key);
   if (!entry || entry.resetAt <= now) return true;
   return entry.count < AUTH_MAX_ATTEMPTS;
 }
 
-function recordFailedAttempt(ip: string): void {
+function recordFailedAttempt(key: string): void {
   const now = Date.now();
-  const entry = authAttempts.get(ip);
+  const entry = authAttempts.get(key);
   if (!entry || entry.resetAt <= now) {
-    authAttempts.set(ip, { count: 1, resetAt: now + AUTH_WINDOW_MS });
+    authAttempts.set(key, { count: 1, resetAt: now + AUTH_WINDOW_MS });
   } else {
     entry.count += 1;
   }
 }
 
-function clearAttempts(ip: string): void {
-  authAttempts.delete(ip);
+function clearAttempts(key: string): void {
+  authAttempts.delete(key);
 }
 
-let initializedDb = false;
+let schemaReady = false;
+const seededStores = new Set<string>();
 
-async function ensureSchemaAndSeed(db: D1Database): Promise<void> {
-  if (initializedDb) return;
+async function ensureMultiTenantTables(db: D1Database, initialStoreId: string): Promise<void> {
+  if (schemaReady) return;
+
+  const existingTable = await db
+    .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'products'")
+    .first<{ sql?: string }>();
+
+  if (existingTable?.sql && !existingTable.sql.includes('store_id')) {
+    // Upgrade legacy single-tenant tables to multi-tenant without losing data
+    await db.batch([
+      db.prepare('ALTER TABLE products RENAME TO _legacy_products'),
+      db.prepare('ALTER TABLE store_config RENAME TO _legacy_store_config'),
+      db.prepare('ALTER TABLE orders RENAME TO _legacy_orders'),
+      db.prepare('ALTER TABLE reviews RENAME TO _legacy_reviews'),
+      db.prepare('ALTER TABLE app_secrets RENAME TO _legacy_app_secrets'),
+    ]);
+  }
 
   await db.batch([
     db.prepare(`CREATE TABLE IF NOT EXISTS products (
-      id TEXT PRIMARY KEY,
+      store_id TEXT NOT NULL DEFAULT 'default',
+      id TEXT NOT NULL,
       cat TEXT NOT NULL,
       name TEXT NOT NULL,
       desc TEXT NOT NULL,
@@ -231,10 +278,12 @@ async function ensureSchemaAndSeed(db: D1Database): Promise<void> {
       tag TEXT,
       off INTEGER NOT NULL DEFAULT 0,
       unit TEXT NOT NULL DEFAULT 'un',
-      updated_at TEXT NOT NULL
+      updated_at TEXT NOT NULL,
+      PRIMARY KEY (store_id, id)
     )`),
+    db.prepare('CREATE INDEX IF NOT EXISTS idx_products_store ON products(store_id)'),
     db.prepare(`CREATE TABLE IF NOT EXISTS store_config (
-      id TEXT PRIMARY KEY,
+      store_id TEXT PRIMARY KEY,
       is_open INTEGER NOT NULL DEFAULT 1,
       delivery_fee REAL NOT NULL DEFAULT 6,
       free_delivery_threshold REAL NOT NULL DEFAULT 80,
@@ -242,7 +291,8 @@ async function ensureSchemaAndSeed(db: D1Database): Promise<void> {
       updated_at TEXT NOT NULL
     )`),
     db.prepare(`CREATE TABLE IF NOT EXISTS orders (
-      id TEXT PRIMARY KEY,
+      store_id TEXT NOT NULL DEFAULT 'default',
+      id TEXT NOT NULL,
       order_number TEXT NOT NULL,
       customer_name TEXT NOT NULL,
       mode TEXT NOT NULL,
@@ -258,94 +308,167 @@ async function ensureSchemaAndSeed(db: D1Database): Promise<void> {
       status TEXT NOT NULL DEFAULT 'received',
       reviewed INTEGER NOT NULL DEFAULT 0,
       created_at TEXT NOT NULL,
-      updated_at TEXT NOT NULL
+      updated_at TEXT NOT NULL,
+      PRIMARY KEY (store_id, id)
     )`),
+    db.prepare('CREATE INDEX IF NOT EXISTS idx_orders_store_created ON orders(store_id, created_at DESC)'),
     db.prepare(`CREATE TABLE IF NOT EXISTS reviews (
-      id TEXT PRIMARY KEY,
+      store_id TEXT NOT NULL DEFAULT 'default',
+      id TEXT NOT NULL,
       order_id TEXT NOT NULL,
       author_name TEXT NOT NULL,
       rating INTEGER NOT NULL,
       comment TEXT NOT NULL,
-      created_at TEXT NOT NULL
+      created_at TEXT NOT NULL,
+      PRIMARY KEY (store_id, id)
     )`),
+    db.prepare('CREATE INDEX IF NOT EXISTS idx_reviews_store_created ON reviews(store_id, created_at DESC)'),
     db.prepare(`CREATE TABLE IF NOT EXISTS app_secrets (
-      key TEXT PRIMARY KEY,
+      store_id TEXT NOT NULL DEFAULT 'default',
+      key TEXT NOT NULL,
       value TEXT NOT NULL,
-      updated_at TEXT NOT NULL
+      updated_at TEXT NOT NULL,
+      PRIMARY KEY (store_id, key)
     )`),
   ]);
 
-  const countRow = await db.prepare('SELECT COUNT(*) as cnt FROM products').first<{ cnt: number }>();
-  if (!countRow || Number(countRow.cnt) === 0) {
-    const now = new Date().toISOString();
-    const stmts = SEED_PRODUCTS.map((p) =>
+  if (existingTable?.sql && !existingTable.sql.includes('store_id')) {
+    await db.batch([
       db
         .prepare(
-          'INSERT OR IGNORE INTO products (id, cat, name, desc, price, emoji, img, tag, off, unit, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+          `INSERT OR IGNORE INTO products (store_id, id, cat, name, desc, price, emoji, img, tag, off, unit, updated_at)
+           SELECT ?, id, cat, name, desc, price, emoji, img, tag, off, unit, updated_at FROM _legacy_products`,
+        )
+        .bind(initialStoreId),
+      db
+        .prepare(
+          `INSERT OR IGNORE INTO store_config (store_id, is_open, delivery_fee, free_delivery_threshold, estimated_time, updated_at)
+           SELECT ?, is_open, delivery_fee, free_delivery_threshold, estimated_time, updated_at FROM _legacy_store_config WHERE id = 'main'`,
+        )
+        .bind(initialStoreId),
+      db
+        .prepare(
+          `INSERT OR IGNORE INTO orders (store_id, id, order_number, customer_name, mode, address, note, items_json, subtotal, delivery_fee, total, payment_method, payment_status, payment_ref, status, reviewed, created_at, updated_at)
+           SELECT ?, id, order_number, customer_name, mode, address, note, items_json, subtotal, delivery_fee, total, payment_method, payment_status, payment_ref, status, reviewed, created_at, updated_at FROM _legacy_orders`,
+        )
+        .bind(initialStoreId),
+      db
+        .prepare(
+          `INSERT OR IGNORE INTO reviews (store_id, id, order_id, author_name, rating, comment, created_at)
+           SELECT ?, id, order_id, author_name, rating, comment, created_at FROM _legacy_reviews`,
+        )
+        .bind(initialStoreId),
+      db
+        .prepare(
+          `INSERT OR IGNORE INTO app_secrets (store_id, key, value, updated_at)
+           SELECT ?, key, value, updated_at FROM _legacy_app_secrets`,
+        )
+        .bind(initialStoreId),
+      db.prepare('DROP TABLE IF EXISTS _legacy_products'),
+      db.prepare('DROP TABLE IF EXISTS _legacy_store_config'),
+      db.prepare('DROP TABLE IF EXISTS _legacy_orders'),
+      db.prepare('DROP TABLE IF EXISTS _legacy_reviews'),
+      db.prepare('DROP TABLE IF EXISTS _legacy_app_secrets'),
+    ]);
+  }
+
+  schemaReady = true;
+}
+
+async function ensureSchemaAndSeed(db: D1Database, storeId: string): Promise<void> {
+  await ensureMultiTenantTables(db, storeId);
+  if (seededStores.has(storeId)) return;
+
+  const cfgRow = await db
+    .prepare('SELECT store_id FROM store_config WHERE store_id = ?')
+    .bind(storeId)
+    .first<{ store_id: string }>();
+
+  if (!cfgRow) {
+    const prodCount = await db
+      .prepare('SELECT COUNT(*) as cnt FROM products WHERE store_id = ?')
+      .bind(storeId)
+      .first<{ cnt: number }>();
+
+    const now = new Date().toISOString();
+    const stmts: D1PreparedStatement[] = [];
+
+    if (!prodCount || Number(prodCount.cnt) === 0) {
+      for (const p of SEED_PRODUCTS) {
+        stmts.push(
+          db
+            .prepare(
+              'INSERT OR IGNORE INTO products (store_id, id, cat, name, desc, price, emoji, img, tag, off, unit, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+            )
+            .bind(
+              storeId,
+              p.id,
+              p.cat,
+              p.name,
+              p.desc,
+              p.price,
+              p.emoji || null,
+              p.img || null,
+              p.tag || null,
+              p.off ? 1 : 0,
+              p.unit,
+              now,
+            ),
+        );
+      }
+    }
+
+    stmts.push(
+      db
+        .prepare(
+          'INSERT OR IGNORE INTO store_config (store_id, is_open, delivery_fee, free_delivery_threshold, estimated_time, updated_at) VALUES (?, ?, ?, ?, ?, ?)',
         )
         .bind(
-          p.id,
-          p.cat,
-          p.name,
-          p.desc,
-          p.price,
-          p.emoji || null,
-          p.img || null,
-          p.tag || null,
-          p.off ? 1 : 0,
-          p.unit,
+          storeId,
+          DEFAULT_STORE_CONFIG.isOpen ? 1 : 0,
+          DEFAULT_STORE_CONFIG.deliveryFee,
+          DEFAULT_STORE_CONFIG.freeDeliveryThreshold,
+          DEFAULT_STORE_CONFIG.estimatedTime,
           now,
         ),
     );
+
     await db.batch(stmts);
   }
 
-  const cfgRow = await db.prepare("SELECT id FROM store_config WHERE id = 'main'").first<{ id: string }>();
-  if (!cfgRow) {
-    const now = new Date().toISOString();
-    await db
-      .prepare(
-        "INSERT OR IGNORE INTO store_config (id, is_open, delivery_fee, free_delivery_threshold, estimated_time, updated_at) VALUES ('main', ?, ?, ?, ?, ?)",
-      )
-      .bind(
-        DEFAULT_STORE_CONFIG.isOpen ? 1 : 0,
-        DEFAULT_STORE_CONFIG.deliveryFee,
-        DEFAULT_STORE_CONFIG.freeDeliveryThreshold,
-        DEFAULT_STORE_CONFIG.estimatedTime,
-        now,
-      )
-      .run();
-  }
-
-  initializedDb = true;
+  seededStores.add(storeId);
 }
 
-async function getSessionSecret(db: D1Database, env: Env): Promise<string> {
+async function getSessionSecret(db: D1Database, env: Env, storeId: string): Promise<string> {
   const fromEnv = (env.ADMIN_SESSION_SECRET || '').trim();
-  if (fromEnv) return fromEnv;
+  if (fromEnv) return `${storeId}:${fromEnv}`;
 
   const existing = await db
-    .prepare("SELECT value FROM app_secrets WHERE key = 'session_secret'")
+    .prepare("SELECT value FROM app_secrets WHERE store_id = ? AND key = 'session_secret'")
+    .bind(storeId)
     .first<{ value: string }>();
   if (existing?.value) return existing.value;
 
   const generated = bytesToHex(crypto.getRandomValues(new Uint8Array(32)));
   await db
-    .prepare("INSERT OR IGNORE INTO app_secrets (key, value, updated_at) VALUES ('session_secret', ?, ?)")
-    .bind(generated, new Date().toISOString())
+    .prepare("INSERT OR IGNORE INTO app_secrets (store_id, key, value, updated_at) VALUES (?, 'session_secret', ?, ?)")
+    .bind(storeId, generated, new Date().toISOString())
     .run();
 
   const stored = await db
-    .prepare("SELECT value FROM app_secrets WHERE key = 'session_secret'")
+    .prepare("SELECT value FROM app_secrets WHERE store_id = ? AND key = 'session_secret'")
+    .bind(storeId)
     .first<{ value: string }>();
   return stored?.value || generated;
 }
 
 async function getClaimedPasswordRecord(
   db: D1Database,
+  storeId: string,
 ): Promise<{ salt: string; hashHex: string } | null> {
   const row = await db
-    .prepare("SELECT value FROM app_secrets WHERE key = 'admin_password_hash'")
+    .prepare("SELECT value FROM app_secrets WHERE store_id = ? AND key = 'admin_password_hash'")
+    .bind(storeId)
     .first<{ value: string }>();
   if (!row?.value) return null;
   try {
@@ -359,9 +482,9 @@ async function getClaimedPasswordRecord(
   return null;
 }
 
-async function getAuthSource(db: D1Database, env: Env): Promise<'env' | 'claimed' | 'unclaimed'> {
+async function getAuthSource(db: D1Database, env: Env, storeId: string): Promise<'env' | 'claimed' | 'unclaimed'> {
   if ((env.ADMIN_PASSWORD || '').trim().length > 0) return 'env';
-  const claimed = await getClaimedPasswordRecord(db);
+  const claimed = await getClaimedPasswordRecord(db, storeId);
   return claimed ? 'claimed' : 'unclaimed';
 }
 
@@ -369,13 +492,14 @@ async function verifyAdminPasswordInput(
   password: string,
   db: D1Database,
   env: Env,
+  storeId: string,
 ): Promise<boolean> {
   const envPass = (env.ADMIN_PASSWORD || '').trim();
   if (envPass.length > 0) {
     const [a, b] = await Promise.all([sha256Hex(password), sha256Hex(envPass)]);
     return constantTimeEqual(a, b);
   }
-  const claimed = await getClaimedPasswordRecord(db);
+  const claimed = await getClaimedPasswordRecord(db, storeId);
   if (claimed) {
     return verifyPasswordPbkdf2(password, claimed);
   }
@@ -456,11 +580,14 @@ function mapReviewRow(row: Record<string, unknown>): Review {
   };
 }
 
-async function readStoreData(db: D1Database) {
+async function readStoreData(db: D1Database, storeId: string) {
   const [prodRes, cfgRow, revRes] = await Promise.all([
-    db.prepare('SELECT * FROM products ORDER BY id ASC').all<Record<string, unknown>>(),
-    db.prepare("SELECT * FROM store_config WHERE id = 'main'").first<Record<string, unknown>>(),
-    db.prepare('SELECT * FROM reviews ORDER BY created_at DESC LIMIT 50').all<Record<string, unknown>>(),
+    db.prepare('SELECT * FROM products WHERE store_id = ? ORDER BY id ASC').bind(storeId).all<Record<string, unknown>>(),
+    db.prepare('SELECT * FROM store_config WHERE store_id = ?').bind(storeId).first<Record<string, unknown>>(),
+    db
+      .prepare('SELECT * FROM reviews WHERE store_id = ? ORDER BY created_at DESC LIMIT 50')
+      .bind(storeId)
+      .all<Record<string, unknown>>(),
   ]);
   return {
     products: prodRes.results.map(mapProductRow),
@@ -473,12 +600,14 @@ export const onRequest: PagesFunction = async ({ request, env }) => {
   const url = new URL(request.url);
   const subPath = url.pathname.replace(/^\/api/, '') || '/';
   const method = request.method.toUpperCase();
+  const storeId = resolveStoreId(request, env);
 
   if (method === 'GET' && subPath === '/health') {
     return jsonResponse({
       status: 'ok',
       service: 'brasa-e-brito-api',
       storage: env.DB ? 'd1' : 'unconfigured',
+      storeId,
       timestamp: new Date().toISOString(),
     });
   }
@@ -487,6 +616,7 @@ export const onRequest: PagesFunction = async ({ request, env }) => {
     if (method === 'GET' && subPath === '/store') {
       return jsonResponse({
         storage: 'unconfigured',
+        storeId,
         products: SEED_PRODUCTS,
         storeConfig: DEFAULT_STORE_CONFIG,
         reviews: [],
@@ -499,13 +629,13 @@ export const onRequest: PagesFunction = async ({ request, env }) => {
   }
 
   const db = env.DB;
-  await ensureSchemaAndSeed(db);
-  const sessionSecret = await getSessionSecret(db, env);
+  await ensureSchemaAndSeed(db, storeId);
+  const sessionSecret = await getSessionSecret(db, env, storeId);
 
   // Public store data
   if (method === 'GET' && subPath === '/store') {
-    const data = await readStoreData(db);
-    return jsonResponse({ storage: 'd1', ...data });
+    const data = await readStoreData(db, storeId);
+    return jsonResponse({ storage: 'd1', storeId, ...data });
   }
 
   // Public customer order tracking by IDs (redacts street address & phone PII)
@@ -523,8 +653,8 @@ export const onRequest: PagesFunction = async ({ request, env }) => {
 
     const placeholders = ids.map(() => '?').join(', ');
     const res = await db
-      .prepare(`SELECT * FROM orders WHERE id IN (${placeholders}) ORDER BY created_at DESC`)
-      .bind(...ids)
+      .prepare(`SELECT * FROM orders WHERE store_id = ? AND id IN (${placeholders}) ORDER BY created_at DESC`)
+      .bind(storeId, ...ids)
       .all<Record<string, unknown>>();
 
     return jsonResponse({
@@ -564,7 +694,7 @@ export const onRequest: PagesFunction = async ({ request, env }) => {
       return jsonResponse({ error: 'Nenhum item informado no pedido.' }, 400);
     }
 
-    const store = await readStoreData(db);
+    const store = await readStoreData(db, storeId);
     let pricing;
     try {
       pricing = computeOrderPricing(
@@ -592,12 +722,13 @@ export const onRequest: PagesFunction = async ({ request, env }) => {
     await db
       .prepare(
         `INSERT INTO orders (
-          id, order_number, customer_name, mode, address, note, items_json,
+          store_id, id, order_number, customer_name, mode, address, note, items_json,
           subtotal, delivery_fee, total, payment_method, payment_status,
           payment_ref, status, reviewed, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, 'received', 0, ?, ?)`,
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, 'received', 0, ?, ?)`,
       )
       .bind(
+        storeId,
         orderId,
         orderNumber,
         customerName,
@@ -654,8 +785,8 @@ export const onRequest: PagesFunction = async ({ request, env }) => {
     if (!orderId) return jsonResponse({ error: 'Pedido inválido.' }, 400);
 
     const orderRow = await db
-      .prepare('SELECT id, customer_name, status, reviewed FROM orders WHERE id = ?')
-      .bind(orderId)
+      .prepare('SELECT id, customer_name, status, reviewed FROM orders WHERE store_id = ? AND id = ?')
+      .bind(storeId, orderId)
       .first<{ id: string; customer_name: string; status: string; reviewed: number }>();
 
     if (!orderRow) return jsonResponse({ error: 'Pedido não encontrado.' }, 404);
@@ -671,12 +802,12 @@ export const onRequest: PagesFunction = async ({ request, env }) => {
     await db.batch([
       db
         .prepare(
-          'INSERT OR REPLACE INTO reviews (id, order_id, author_name, rating, comment, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+          'INSERT OR REPLACE INTO reviews (store_id, id, order_id, author_name, rating, comment, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
         )
-        .bind(reviewId, orderId, orderRow.customer_name, rating, comment, nowIso),
+        .bind(storeId, reviewId, orderId, orderRow.customer_name, rating, comment, nowIso),
       db
-        .prepare('UPDATE orders SET reviewed = 1, updated_at = ? WHERE id = ?')
-        .bind(nowIso, orderId),
+        .prepare('UPDATE orders SET reviewed = 1, updated_at = ? WHERE store_id = ? AND id = ?')
+        .bind(nowIso, storeId, orderId),
     ]);
 
     const review: Review = {
@@ -695,85 +826,86 @@ export const onRequest: PagesFunction = async ({ request, env }) => {
   // Admin auth status
   if (method === 'GET' && subPath === '/admin/auth-status') {
     const token = extractBearer(request);
-    const source = await getAuthSource(db, env);
-    const authenticated = Boolean(token && (await verifyAdminToken(token, sessionSecret)));
+    const source = await getAuthSource(db, env, storeId);
+    const authenticated = Boolean(token && (await verifyAdminToken(token, sessionSecret, storeId)));
     return jsonResponse({
       configured: source !== 'unclaimed',
       source,
       authenticated,
       storage: 'd1',
+      storeId,
     });
   }
 
   // Admin one-time setup
   if (method === 'POST' && subPath === '/admin/setup') {
-    const ip = getClientIp(request);
-    if (!checkRateLimit(ip)) {
+    const clientKey = getClientKey(request, storeId);
+    if (!checkRateLimit(clientKey)) {
       return jsonResponse({ error: 'Muitas tentativas. Aguarde alguns minutos.' }, 429);
     }
 
-    if ((await getAuthSource(db, env)) !== 'unclaimed') {
+    if ((await getAuthSource(db, env, storeId)) !== 'unclaimed') {
       return jsonResponse({ error: 'Uma senha administrativa já foi definida.' }, 409);
     }
 
     const body = (await request.json().catch(() => null)) as { password?: unknown } | null;
     const password = typeof body?.password === 'string' ? body.password.trim() : '';
     if (password.length < 6 || password.length > 128) {
-      recordFailedAttempt(ip);
+      recordFailedAttempt(clientKey);
       return jsonResponse({ error: 'A senha deve ter entre 6 e 128 caracteres.' }, 400);
     }
 
     const record = await hashPasswordPbkdf2(password);
     await db
       .prepare(
-        "INSERT OR REPLACE INTO app_secrets (key, value, updated_at) VALUES ('admin_password_hash', ?, ?)",
+        "INSERT OR REPLACE INTO app_secrets (store_id, key, value, updated_at) VALUES (?, 'admin_password_hash', ?, ?)",
       )
-      .bind(JSON.stringify(record), new Date().toISOString())
+      .bind(storeId, JSON.stringify(record), new Date().toISOString())
       .run();
 
-    clearAttempts(ip);
-    const token = await issueAdminToken(sessionSecret);
+    clearAttempts(clientKey);
+    const token = await issueAdminToken(sessionSecret, storeId);
     return jsonResponse({ ok: true, token, source: 'claimed' });
   }
 
   // Admin login
   if (method === 'POST' && subPath === '/admin/login') {
-    const ip = getClientIp(request);
-    if (!checkRateLimit(ip)) {
+    const clientKey = getClientKey(request, storeId);
+    if (!checkRateLimit(clientKey)) {
       return jsonResponse({ error: 'Muitas tentativas incorretas. Aguarde 15 minutos.' }, 429);
     }
 
-    const source = await getAuthSource(db, env);
+    const source = await getAuthSource(db, env, storeId);
     if (source === 'unclaimed') {
       return jsonResponse({ error: 'Nenhuma senha configurada ainda. Defina a senha inicial.' }, 409);
     }
 
     const body = (await request.json().catch(() => null)) as { password?: unknown } | null;
     const password = typeof body?.password === 'string' ? body.password.trim() : '';
-    if (!password || !(await verifyAdminPasswordInput(password, db, env))) {
-      recordFailedAttempt(ip);
+    if (!password || !(await verifyAdminPasswordInput(password, db, env, storeId))) {
+      recordFailedAttempt(clientKey);
       return jsonResponse({ error: 'Senha incorreta.' }, 401);
     }
 
-    clearAttempts(ip);
-    const token = await issueAdminToken(sessionSecret);
+    clearAttempts(clientKey);
+    const token = await issueAdminToken(sessionSecret, storeId);
     return jsonResponse({ ok: true, token, source });
   }
 
-  // All remaining /admin/* routes require valid Bearer token
+  // All remaining /admin/* routes require valid Bearer token for this store
   if (subPath.startsWith('/admin/')) {
     const token = extractBearer(request);
-    if (!token || !(await verifyAdminToken(token, sessionSecret))) {
+    if (!token || !(await verifyAdminToken(token, sessionSecret, storeId))) {
       return jsonResponse({ error: 'Sessão administrativa inválida ou expirada.' }, 401);
     }
 
     if (method === 'POST' && subPath === '/admin/change-password') {
-      const ip = getClientIp(request);
-      if (!checkRateLimit(ip)) {
+      const clientKey = getClientKey(request, storeId);
+      if (!checkRateLimit(clientKey)) {
         return jsonResponse({ error: 'Muitas tentativas. Aguarde alguns minutos.' }, 429);
       }
 
-      if ((await getAuthSource(db, env)) === 'env') {
+      if ((await getAuthSource(db, env, storeId)) === 'env') {
         return jsonResponse(
           {
             error:
@@ -791,8 +923,8 @@ export const onRequest: PagesFunction = async ({ request, env }) => {
         typeof body?.currentPassword === 'string' ? body.currentPassword.trim() : '';
       const newPassword = typeof body?.newPassword === 'string' ? body.newPassword.trim() : '';
 
-      if (!currentPassword || !(await verifyAdminPasswordInput(currentPassword, db, env))) {
-        recordFailedAttempt(ip);
+      if (!currentPassword || !(await verifyAdminPasswordInput(currentPassword, db, env, storeId))) {
+        recordFailedAttempt(clientKey);
         return jsonResponse({ error: 'A senha atual está incorreta.' }, 401);
       }
       if (newPassword.length < 6 || newPassword.length > 128) {
@@ -802,19 +934,20 @@ export const onRequest: PagesFunction = async ({ request, env }) => {
       const nextRecord = await hashPasswordPbkdf2(newPassword);
       await db
         .prepare(
-          "INSERT OR REPLACE INTO app_secrets (key, value, updated_at) VALUES ('admin_password_hash', ?, ?)",
+          "INSERT OR REPLACE INTO app_secrets (store_id, key, value, updated_at) VALUES (?, 'admin_password_hash', ?, ?)",
         )
-        .bind(JSON.stringify(nextRecord), new Date().toISOString())
+        .bind(storeId, JSON.stringify(nextRecord), new Date().toISOString())
         .run();
 
-      clearAttempts(ip);
-      const nextToken = await issueAdminToken(sessionSecret);
+      clearAttempts(clientKey);
+      const nextToken = await issueAdminToken(sessionSecret, storeId);
       return jsonResponse({ ok: true, token: nextToken });
     }
 
     if (method === 'GET' && subPath === '/admin/orders') {
       const res = await db
-        .prepare('SELECT * FROM orders ORDER BY created_at DESC LIMIT 250')
+        .prepare('SELECT * FROM orders WHERE store_id = ? ORDER BY created_at DESC LIMIT 250')
+        .bind(storeId)
         .all<Record<string, unknown>>();
       return jsonResponse({
         orders: res.results.map((r) => mapOrderRow(r, true)),
@@ -836,14 +969,14 @@ export const onRequest: PagesFunction = async ({ request, env }) => {
           return jsonResponse({ error: 'Status de pedido inválido.' }, 400);
         }
         await db
-          .prepare('UPDATE orders SET status = ?, updated_at = ? WHERE id = ?')
-          .bind(body.status, nowIso, orderId)
+          .prepare('UPDATE orders SET status = ?, updated_at = ? WHERE store_id = ? AND id = ?')
+          .bind(body.status, nowIso, storeId, orderId)
           .run();
       }
       if (body?.paymentStatus === 'paid' || body?.paymentStatus === 'pending') {
         await db
-          .prepare('UPDATE orders SET payment_status = ?, updated_at = ? WHERE id = ?')
-          .bind(body.paymentStatus, nowIso, orderId)
+          .prepare('UPDATE orders SET payment_status = ?, updated_at = ? WHERE store_id = ? AND id = ?')
+          .bind(body.paymentStatus, nowIso, storeId, orderId)
           .run();
       }
       return jsonResponse({ ok: true });
@@ -869,10 +1002,10 @@ export const onRequest: PagesFunction = async ({ request, env }) => {
       const nowIso = new Date().toISOString();
       await db
         .prepare(
-          `INSERT OR REPLACE INTO products (id, cat, name, desc, price, emoji, img, tag, off, unit, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          `INSERT OR REPLACE INTO products (store_id, id, cat, name, desc, price, emoji, img, tag, off, unit, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
-        .bind(id, cat, name, desc, price, emoji, img, tag, off ? 1 : 0, unit, nowIso)
+        .bind(storeId, id, cat, name, desc, price, emoji, img, tag, off ? 1 : 0, unit, nowIso)
         .run();
 
       const product: Product = {
@@ -894,7 +1027,7 @@ export const onRequest: PagesFunction = async ({ request, env }) => {
     if (method === 'DELETE' && subPath === '/admin/products') {
       const id = (url.searchParams.get('id') || '').trim().slice(0, 64);
       if (!id) return jsonResponse({ error: 'ID do produto ausente.' }, 400);
-      await db.prepare('DELETE FROM products WHERE id = ?').bind(id).run();
+      await db.prepare('DELETE FROM products WHERE store_id = ? AND id = ?').bind(storeId, id).run();
       return jsonResponse({ ok: true });
     }
 
@@ -914,10 +1047,10 @@ export const onRequest: PagesFunction = async ({ request, env }) => {
 
       await db
         .prepare(
-          `INSERT OR REPLACE INTO store_config (id, is_open, delivery_fee, free_delivery_threshold, estimated_time, updated_at)
-           VALUES ('main', ?, ?, ?, ?, ?)`,
+          `INSERT OR REPLACE INTO store_config (store_id, is_open, delivery_fee, free_delivery_threshold, estimated_time, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?)`,
         )
-        .bind(isOpen ? 1 : 0, deliveryFee, freeDeliveryThreshold, estimatedTime, nowIso)
+        .bind(storeId, isOpen ? 1 : 0, deliveryFee, freeDeliveryThreshold, estimatedTime, nowIso)
         .run();
 
       return jsonResponse({
@@ -929,13 +1062,14 @@ export const onRequest: PagesFunction = async ({ request, env }) => {
     if (method === 'POST' && subPath === '/admin/reset-catalog') {
       const nowIso = new Date().toISOString();
       await db.batch([
-        db.prepare('DELETE FROM products'),
+        db.prepare('DELETE FROM products WHERE store_id = ?').bind(storeId),
         ...SEED_PRODUCTS.map((p) =>
           db
             .prepare(
-              'INSERT INTO products (id, cat, name, desc, price, emoji, img, tag, off, unit, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+              'INSERT INTO products (store_id, id, cat, name, desc, price, emoji, img, tag, off, unit, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
             )
             .bind(
+              storeId,
               p.id,
               p.cat,
               p.name,
@@ -951,9 +1085,10 @@ export const onRequest: PagesFunction = async ({ request, env }) => {
         ),
         db
           .prepare(
-            "INSERT OR REPLACE INTO store_config (id, is_open, delivery_fee, free_delivery_threshold, estimated_time, updated_at) VALUES ('main', ?, ?, ?, ?, ?)",
+            'INSERT OR REPLACE INTO store_config (store_id, is_open, delivery_fee, free_delivery_threshold, estimated_time, updated_at) VALUES (?, ?, ?, ?, ?, ?)',
           )
           .bind(
+            storeId,
             DEFAULT_STORE_CONFIG.isOpen ? 1 : 0,
             DEFAULT_STORE_CONFIG.deliveryFee,
             DEFAULT_STORE_CONFIG.freeDeliveryThreshold,
@@ -961,7 +1096,7 @@ export const onRequest: PagesFunction = async ({ request, env }) => {
             nowIso,
           ),
       ]);
-      const data = await readStoreData(db);
+      const data = await readStoreData(db, storeId);
       return jsonResponse({ ok: true, ...data });
     }
   }

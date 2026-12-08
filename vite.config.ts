@@ -18,8 +18,8 @@ export default defineConfig(() => {
           name: 'Brasa & Brito – Hamburgueria Artesanal',
           short_name: 'Brasa&Brito',
           description: 'Cardápio digital, pedidos em tempo real e pagamento na entrega ou retirada.',
-          theme_color: '#14110f',
-          background_color: '#14110f',
+          theme_color: '#0a0908',
+          background_color: '#0a0908',
           display: 'standalone',
           start_url: '/',
           scope: '/',
@@ -46,7 +46,7 @@ export default defineConfig(() => {
         },
         workbox: {
           maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
-          globPatterns: ['**/*.{js,css,html,ico,png,svg,webp,woff,woff2}'],
+          globPatterns: ['**/*.{js,css,html,ico,png,jpg,svg,webp,woff,woff2}'],
           runtimeCaching: [
             {
               urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
